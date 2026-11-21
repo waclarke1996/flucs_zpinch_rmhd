@@ -679,3 +679,12 @@ FOR THE ADMINS: gpu08 A100 GPU3 (PCI 0000:AF:00.0) fell off the bus 2026-11-19 0
   reboot); the other A100's job died in the same second. Check dmesg for Xid at those times; gpu08 is IDLE, not drained.
 A100 LANES OFF until the admins confirm a fix; then `campaign.py lanes runs/prod4 --workers a100:3` (a100:1 if only one
   is healthy) and submit. PROJECTION 4 h200 (monitor4b/project_20261120.txt): cap 1600 -> ~2026-11-25 13 UTC (497 h200-h).
+
+## Stage 4b a100 lanes re-added after the gpu08 driver update (2026-11-21 23:48 UTC), flucs zpinch @ 1085e6b
+CHECK: failed/ empty (todo/T2 23, claimed 4 h200, done 25), a100 0 active; gpu08 rebooted 2026-11-20 11:39, new driver,
+  still lists 2 A100s. Environment unchanged (no cuda/13.4 module). `campaign.py lanes runs/prod4 --workers a100:2`
+  -> W11212348-00/-01-a100 = jobs 13153736 (PENDING Resources) / 13153737 (PENDING Priority); no spare.
+WHEN THEY START: (a) workers/W11212348-0?-a100/run.log shows a claim, and that run's tNNNN/run.log shows time steps;
+  (b) `scontrol show job -d <id> | grep IDX`: record which job is on which A100 (GPU3 = PCI 0000:AF:00.0);
+  (c) cudaErrorUnknown / CUDA_ERROR_* again => card faulty: the worker stops after 2 failures, its entries go to failed/
+  (mv back to todo/T2 keeping NN_, rm .owner); submit NO more a100 workers until the admin removes GPU3 (then a100:1).
