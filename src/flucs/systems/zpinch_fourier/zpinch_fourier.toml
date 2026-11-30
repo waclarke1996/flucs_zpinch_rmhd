@@ -78,6 +78,13 @@ type = "netcdf4"
 save_time = -1.0
 sample_time = -1.0
 
+[output.kyenv]
+save_steps = -1
+diags = []
+type = "netcdf4"
+save_time = -1.0
+sample_time = -1.0
+
 [output.shells]
 save_steps = -1
 diags = []
