@@ -33,6 +33,9 @@ still by the reference scripts, rounds half to even.)
   zp_kytransfer     (g) curvy3d "subcrit_mode_balances" (k_y transfers)
   zp_streamer_kzkx  (g) curvy3d streamer transfers in (k_z, k_x), window
                         averages (needs sample_time), float32
+  zp_envelopes      (g') y-resolved envelopes 2|f_kappa(y)|^2 and mean-field
+                        fluxes of the x-z families kappa = (k_x, k_z), window
+                        averages (needs sample_time), float32 (D1a)
   zp_shells         (h) shell-to-shell transfers (Elsasser and kinetic /
                         magnetic sets of the hydra_shell_plotter_*_gpu.py)
 """
@@ -872,6 +875,171 @@ class ZPStreamerTransferDiag(_ZPWindowed):
 
 
 # ----------------------------------------------------------------------
+# (g') y-resolved envelopes and fluxes of x-z Fourier families (D1a)
+# ----------------------------------------------------------------------
+class ZPEnvelopesDiag(_ZPWindowed):
+    """
+    y-resolved envelopes and mean-field fluxes of the x-z Fourier families (D1a), window averages (needs
+    sample_time), float32 + zlib.
+
+    Family kappa = (m_x, m_z) stands for the conjugate pair +-(k_x, k_z), k_x = m_x dk_x, k_z = m_z dk_z, in
+    F = {1 <= m_x <= M_x, |m_z| <= M_z} u {m_x = 0, 1 <= m_z <= M_z} (the k_x = k_z = 0 line, i.e. the mean
+    field, is excluded); M_x = round(kx_max/dk_x), M_z = round(kz_max/dk_z), clipped to the solved set. Its
+    complex y-function is
+        f_kappa(y) = sum_{m_y=-K_y}^{K_y} f(m_z, m_x, m_y) e^{i k_y y},
+    m_y >= 0 from the stored half space, m_y < 0 from conj f(-m_z, -m_x, |m_y|); the real field restricted to the
+    family is f_kappa(y) e^{i(k_x x + k_z z)} + c.c., so x-z averages of products of two family fields are
+    2 Re[a_kappa b_kappa*]. Evaluated exactly (inverse FFT of the coefficient line, no aliasing since
+    ny_out >= 2K_y + 1) at y_j = j L_y/ny_out. Variables (per family, each a function of y):
+        env_Phi = 2|Phi|^2, env_dyPhi = 2|d_y Phi|^2, env_Psi = 2|Psi|^2, env_dyPsi = 2|d_y Psi|^2,
+        env_dBpar = 2|dBpar|^2, env_upar = 2|upar|^2,
+        flux_Psi    = <d_x Phi Psi>_xz   = 2 Re[(i k_x Phi) Psi*],
+        flux_upar_R = <d_x Phi upar>_xz  = 2 Re[(i k_x Phi) upar*],
+        flux_upar_M = <d_x Psi dBpar>_xz = 2 Re[(i k_x Psi) dBpar*],
+      optional (only when listed in `variables`), with C = 2 d_y dBpar the curvature term of
+      d/dt lap Phi (zpinch_fourier.cu; C_k = 2 i k_y dBpar_k):
+        corr_Phi_C = 2 Re[Phi* C], corr_Psi_C_re = 2 Re[Psi* C], corr_Psi_C_im = 2 Im[Psi* C].
+    Signs (zp_kytransfer: N_Psi = i k_y (Phi_x Psi), N_u = i k_y [(Phi_x upar) - (Psi_x dBpar)], d_t f|_NL = -N):
+    the family's contribution to the mean fields is d_t Psibar(y) = -d_y flux_Psi and
+    d_t uparbar(y) = -d_y (flux_upar_R - flux_upar_M). flux_* vanish identically for m_x = 0.
+    Sums: sum_kappa mean_y(env_dyPhi + k_x^2 env_Phi) = <|u_perp|^2> of the turbulent part (k_x = k_z = 0 line
+    removed), likewise dB_perp, dBpar^2, upar^2; sum_kappa mean_y(corr_Phi_C) = <Phi C>_turb = 2 <dBpar u_x>_turb.
+    Layout: dense (time, kz, kx, y), kz = -M_z..M_z ascending, kx = 0..M_x; the unused slots (m_x = 0, m_z <= 0)
+    are NaN. Static: M_x, M_z, ny_out, Lx, Ly, Lz (one-element arrays, dim `scalar`).
+    """
+
+    name = "zp_envelopes"
+    base_names = ("env_Phi", "env_dyPhi", "env_Psi", "env_dyPsi", "env_dBpar", "env_upar",
+                  "flux_Psi", "flux_upar_R", "flux_upar_M")
+    extra_names = ("corr_Phi_C", "corr_Psi_C_re", "corr_Psi_C_im")
+    static_names = ("M_x", "M_z", "ny_out", "Lx", "Ly", "Lz")
+    option_defaults: ClassVar[dict[str, object]] = {
+        "kx_max": 4.0, "kz_max": 6.0, "ny_out": -1, "variables": list(base_names)}
+
+    def init_vars(self) -> None:
+        g = self.grid
+        s = self.system
+        known = self.base_names + self.extra_names
+        self.names = [str(v) for v in self.variables]
+        bad = [v for v in self.names if v not in known]
+        if bad or not self.names or len(set(self.names)) != len(self.names):
+            raise ValueError(f"zp_envelopes: variables must be distinct names from {known}; got {self.names}")
+        Ky = g.Ky
+        ny = int(self.ny_out)
+        ny = 2 * Ky + 1 if ny < 0 else ny
+        if ny < 2 * Ky + 1:
+            raise ValueError(f"zp_envelopes: ny_out = {ny} < 2 K_y + 1 = {2 * Ky + 1}")
+        self.ny = ny
+        Mx = int(round(float(self.kx_max) / g.dkx))
+        Mz = int(round(float(self.kz_max) / g.dkz))
+        if Mx > g.Kx or Mz > g.Kz:
+            print(f"zp_envelopes: kx_max/kz_max beyond the solved set, clipped to M_x = {min(Mx, g.Kx)}, "
+                  f"M_z = {min(Mz, g.Kz)}")
+        self.Mx, self.Mz = Mx, Mz = min(Mx, g.Kx), min(Mz, g.Kz)
+        if Mx < 0 or Mz < 0 or (Mx == 0 and Mz == 0):
+            raise ValueError("zp_envelopes: empty family set (kx_max = kz_max = 0)")
+
+        # families (dense slots) and gather indices into the padded half grid (nz, nx, hy)
+        mzs, mxs = np.meshgrid(np.arange(-Mz, Mz + 1), np.arange(0, Mx + 1), indexing="ij")
+        valid = (mxs >= 1) | (mzs >= 1)
+        self.slot = np.flatnonzero(valid.ravel())
+        fmz, fmx = mzs.ravel()[self.slot], mxs.ravel()[self.slot]
+        self.n_fam = len(self.slot)
+        mz_pad = np.rint(np.asarray(s.kz) / g.dkz).astype(np.int64)
+        mx_pad = np.rint(np.asarray(s.kx) / g.dkx).astype(np.int64)
+        iz = {int(m): i for i, m in enumerate(mz_pad)}
+        ix = {int(m): i for i, m in enumerate(mx_pad)}
+        nx_p, hy = s.half_tuple[1], s.half_tuple[2]
+        my_pos = np.arange(Ky + 1)
+        my_neg = np.arange(1, Ky + 1)
+        flat = lambda z, x, y: (z * nx_p + x) * hy + y  # noqa: E731
+        pos = np.array([flat(iz[a], ix[b], my_pos) for a, b in zip(fmz, fmx)])
+        neg = np.array([flat(iz[-a], ix[-b], my_neg) for a, b in zip(fmz, fmx)])
+        self.gidx = cp.asarray(np.concatenate((pos, neg), axis=1))           # (n_fam, 2 Ky + 1)
+        self.npos = Ky + 1
+        tgt = np.concatenate((my_pos, ny - my_neg))                           # line position of each gathered m_y
+        self.tgt = cp.asarray(tgt)
+        mline = np.zeros(ny)
+        mline[tgt] = np.concatenate((my_pos, -my_neg))
+        self.iky = cp.asarray(1j * mline * g.dky)                             # i k_y on the line
+        self.ikx = cp.asarray(1j * fmx * g.dkx)[:, None]                      # i k_x per family
+        self.need_C = any(n in self.extra_names for n in self.names)
+
+        kz = np.arange(-Mz, Mz + 1) * g.dkz
+        kx = np.arange(0, Mx + 1) * g.dkx
+        y = np.arange(ny) * g.Ly / ny
+        self.dense_shape = (len(kz), len(kx), ny)
+        for nm in self.names:
+            self.add_var(_var(nm, {"kz": kz, "kx": kx, "y": y}, dtype="f4", zlib=True))
+        self.add_var(_var("n_samples"))
+        for nm in self.static_names:
+            self.add_var(_var(nm, {"scalar": np.zeros(1)}, time_dependent=False))
+        self.reset_window()
+
+    def ready(self) -> None:
+        super().ready()
+        g = self.grid
+        vals = dict(M_x=self.Mx, M_z=self.Mz, ny_out=self.ny, Lx=g.Lx, Ly=g.Ly, Lz=g.Lz)
+        for nm in self.static_names:
+            self.save_data(nm, np.array([float(vals[nm])]))
+
+    def family_lines(self, X):
+        """(4, nz, nx, hy) padded fields -> (4, n_fam, ny_out) coefficient lines (m_y in fft order)."""
+        G = X.reshape(X.shape[0], -1)[:, self.gidx]
+        G[:, :, self.npos:] = cp.conj(G[:, :, self.npos:])
+        A = cp.zeros((X.shape[0], self.n_fam, self.ny), dtype=G.dtype)
+        A[:, :, self.tgt] = G
+        return A
+
+    def sample(self) -> None:
+        A = self.family_lines(self.system.get_fields())
+        Phi, Psi, B, u = A[0], A[1], A[2], A[3]
+        lines = [Phi, Psi, B, u, self.iky * Phi, self.iky * Psi]
+        if self.need_C:
+            lines.append(2.0 * self.iky * B)
+        f = cp.fft.ifft(cp.stack(lines), axis=-1, norm="forward")             # exact sums on the y grid
+        Py, Sy, By, Uy, dPy, dSy = f[:6]
+        a2 = lambda z: 2.0 * (z.real**2 + z.imag**2)  # noqa: E731
+        ikx = self.ikx
+        out = []
+        for nm in self.names:
+            if nm == "env_Phi":
+                v = a2(Py)
+            elif nm == "env_dyPhi":
+                v = a2(dPy)
+            elif nm == "env_Psi":
+                v = a2(Sy)
+            elif nm == "env_dyPsi":
+                v = a2(dSy)
+            elif nm == "env_dBpar":
+                v = a2(By)
+            elif nm == "env_upar":
+                v = a2(Uy)
+            elif nm == "flux_Psi":
+                v = 2.0 * (ikx * Py * cp.conj(Sy)).real
+            elif nm == "flux_upar_R":
+                v = 2.0 * (ikx * Py * cp.conj(Uy)).real
+            elif nm == "flux_upar_M":
+                v = 2.0 * (ikx * Sy * cp.conj(By)).real
+            elif nm == "corr_Phi_C":
+                v = 2.0 * (cp.conj(Py) * f[6]).real
+            elif nm == "corr_Psi_C_re":
+                v = 2.0 * (cp.conj(Sy) * f[6]).real
+            else:  # corr_Psi_C_im
+                v = 2.0 * (cp.conj(Sy) * f[6]).imag
+            out.append(v)
+        self._accumulate(out)
+
+    def execute(self) -> None:
+        nz_d, nx_d, ny = self.dense_shape
+        for nm, acc in zip(self.names, self._acc):
+            d = np.full((nz_d * nx_d, ny), np.nan, dtype=np.float32)
+            d[self.slot] = (acc / self._count).get()
+            self.save_data(nm, d.reshape(self.dense_shape))
+        self.save_data("n_samples", float(self._count))
+
+
+# ----------------------------------------------------------------------
 # (h) shell-to-shell transfers
 # ----------------------------------------------------------------------
 class ZPShellTransferDiag(_ZPDiag):
@@ -1014,5 +1182,5 @@ class ZPShellTransferDiag(_ZPDiag):
 
 ZP_RUNTIME_DIAGS = {
     ZPScalarsDiag, ZPSpectraDiag, ZPMapsDiag, ZPKxKyMapDiag, ZPKparDiag, ZPProfilesDiag,
-    ZPSlicesDiag, ZPKyTransferDiag, ZPStreamerTransferDiag, ZPShellTransferDiag,
+    ZPSlicesDiag, ZPKyTransferDiag, ZPStreamerTransferDiag, ZPEnvelopesDiag, ZPShellTransferDiag,
 }
