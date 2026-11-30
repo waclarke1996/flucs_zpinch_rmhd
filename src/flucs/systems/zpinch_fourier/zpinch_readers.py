@@ -7,6 +7,7 @@ Readers for the Z-pinch run-time outputs (Stage 4a). CPU only (numpy, netCDF4).
     P = mean_profiles(["RUN/t0100/output.1d.nc", ...], nx=256, ny=128)
     P["x"], P["uy_x"]          # (y,z)-averaged u_y(x) = d_x Phi, shape (nt, nx)
     P["y"], P["dBx_y"]         # (x,z)-averaged dB_x(y) = -d_y Psi, shape (nt, ny)
+    E = envelopes(sorted(glob.glob("RUN/t*/output.kyenv.nc")))   # zp_envelopes (D1a): E["env_Phi"], E["mean"][...]
 
 Segments (a restart chain) are concatenated in the order given; all netCDF
 groups of each file (one per run) are read in group order.
