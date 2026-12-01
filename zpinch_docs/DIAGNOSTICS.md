@@ -70,7 +70,7 @@ there (dEdt 6.8e5). They are first order: `budget_error` = O(dt·d²E/dt²), not
 | output.kyt.nc | `zp_kytransfer` | 1.0 | – | 100 |
 | output.kytavg.nc | `zp_streamer_kzkx` | 25.0 | 1.0 | 4 (25 samples each) |
 | output.shells.nc | `zp_shells` | 5.0 | – | 20 |
-| output.kyenv.nc (D1a, **off**: `KYENV_PRODUCTION = False` in `zpinch_tools/stage4a/campaign.py`) | `zp_envelopes` | 25.0 | 1.0 | 4 (25 samples each) |
+| output.kyenv.nc (D1a, from 2026-12-01: `KYENV_PRODUCTION = True` in `zpinch_tools/stage4a/campaign.py`) | `zp_envelopes` (the nine §11a variables + the three §1b ones) | 25.0 | 1.0 | 4 (25 samples each) |
 
 "test" cadence (campaign.py:61-65): maps/kpar/shells 2.5, slices 5, kytavg and kyenv 5 (sample 1). Example input:
 `R/realtest/A2-T1-k8/t0100/input.toml`. Shapes below are for T1 (verified with netCDF4 on
@@ -350,7 +350,7 @@ m = ∓2K_y content is negligible: 4e-9 of the largest coefficient on REALTEST.)
 Options (`[output.kyenv]`, declared in `zpinch_fourier.toml`): `kx_max` 4.0, `kz_max` 6.0 (physical; M = round(k/Δk)
 from the run's box, clipped to the solved set with a message: L_x = 4π → M_x = 8, M_z = 6 → 110 families),
 `ny_out` −1 (→ 2K_y+1 = 85 for T1/T2; must be ≥ 2K_y+1), `variables` (default the nine of the table; the three §1b
-names are added only when listed). Production cadence: save 25, sample 1 (switched off until Will confirms the size).
+names are added only when listed). Production (Will, 2026-12-01): save 25, sample 1, all twelve variables (≈ 0.37 MB/record after zlib, ≈ 1.5 MB per 100 R/v_A); the "test" cadence uses the default nine.
 **Layout:** dense (time, kz, kx, y), kz = −M_z…M_z ascending, kx = 0…M_x, **NaN** in the 7 unused slots
 (m_x = 0, m_z ≤ 0); `n_samples` (time); static one-element arrays `M_x`, `M_z`, `ny_out`, `Lx`, `Ly`, `Lz` (dim
 `scalar`; FLUCS has no group attributes). NotImplementedError for unsupported dissipation comes from `ZPGrid` (shared by
