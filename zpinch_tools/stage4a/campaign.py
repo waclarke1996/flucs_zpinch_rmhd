@@ -62,18 +62,27 @@ DISK_FIXED = 0.003                                 # GB per run: summary without
 AMP, SEED = 1e-5, 257
 CHAIN = os.path.join(HERE, "chain_run.sh")
 ENERGY = '{name = "energy", options = {invariants = true, stop_dt_min = 1e-05, stop_persist_time = 5.0}}'
+# zp_envelopes (D1a, output.kyenv.nc): production = the nine §1 variables + the three §1b curvature correlations,
+# save 25, sample 1 (~0.37 MB/record after zlib on T1/T2, ~1.5 MB per 100 R/vA; confirmed by Will 2026-12-01).
+# The "test" cadence has it with the default nine variables.
+KYENV_PRODUCTION = True
+KYENV = ('{name = "zp_envelopes", options = {variables = ["env_Phi", "env_dyPhi", "env_Psi", "env_dyPsi", '
+         '"env_dBpar", "env_upar", "flux_Psi", "flux_upar_R", "flux_upar_M", "corr_Phi_C", "corr_Psi_C_re", '
+         '"corr_Psi_C_im"]}}')
 # (output name, save_time, sample_time or None, diagnostics); "test" = scaled cadence for tiny-grid chain tests
 CADENCE = {
     "production": [("0d", 0.1, None, [ENERGY, '{name = "zp_scalars"}']),
                    ("1d", 1.0, None, ['{name = "zp_spectra"}', '{name = "zp_profiles"}']),
                    ("maps", 5.0, 0.5, ['{name = "zp_maps"}', '{name = "zp_kxky"}']), ("kpar", 5.0, None, ['{name = "zp_kpar"}']),
                    ("slices", 10.0, None, ['{name = "zp_slices"}']), ("kyt", 1.0, None, ['{name = "zp_kytransfer"}']),
-                   ("kytavg", 25.0, 1.0, ['{name = "zp_streamer_kzkx"}']), ("shells", 5.0, None, ['{name = "zp_shells"}'])],
+                   ("kytavg", 25.0, 1.0, ['{name = "zp_streamer_kzkx"}']), ("shells", 5.0, None, ['{name = "zp_shells"}'])]
+                  + ([("kyenv", 25.0, 1.0, [KYENV])] if KYENV_PRODUCTION else []),
     "test": [("0d", 0.1, None, [ENERGY, '{name = "zp_scalars"}']),
              ("1d", 1.0, None, ['{name = "zp_spectra"}', '{name = "zp_profiles"}']),
              ("maps", 2.5, 0.5, ['{name = "zp_maps"}', '{name = "zp_kxky"}']), ("kpar", 2.5, None, ['{name = "zp_kpar"}']),
              ("slices", 5.0, None, ['{name = "zp_slices"}']), ("kyt", 1.0, None, ['{name = "zp_kytransfer"}']),
-             ("kytavg", 5.0, 1.0, ['{name = "zp_streamer_kzkx"}']), ("shells", 2.5, None, ['{name = "zp_shells"}'])],
+             ("kytavg", 5.0, 1.0, ['{name = "zp_streamer_kzkx"}']), ("shells", 2.5, None, ['{name = "zp_shells"}']),
+             ("kyenv", 5.0, 1.0, ['{name = "zp_envelopes"}'])],
 }
 
 

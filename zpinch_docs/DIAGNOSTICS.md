@@ -70,8 +70,9 @@ there (dEdt 6.8e5). They are first order: `budget_error` = O(dt·d²E/dt²), not
 | output.kyt.nc | `zp_kytransfer` | 1.0 | – | 100 |
 | output.kytavg.nc | `zp_streamer_kzkx` | 25.0 | 1.0 | 4 (25 samples each) |
 | output.shells.nc | `zp_shells` | 5.0 | – | 20 |
+| output.kyenv.nc (D1a, from 2026-12-01: `KYENV_PRODUCTION = True` in `zpinch_tools/stage4a/campaign.py`) | `zp_envelopes` (the nine §11a variables + the three §1b ones) | 25.0 | 1.0 | 4 (25 samples each) |
 
-"test" cadence (campaign.py:61-65): maps/kpar/shells 2.5, slices 5, kytavg 5 (sample 1). Example input:
+"test" cadence (campaign.py:61-65): maps/kpar/shells 2.5, slices 5, kytavg and kyenv 5 (sample 1). Example input:
 `R/realtest/A2-T1-k8/t0100/input.toml`. Shapes below are for T1 (verified with netCDF4 on
 `R/realtest/A2-T1-k8/t0500/output.*.nc`). Overhead (A3a T2, H200): diags a-f 0.4 %, a-h 1.1 % of wall time.
 Stage 4b (all production outputs incl. the new spectra and zp_kxky, H200, `runs/stage4b/overhead_4b.py`): see
@@ -312,6 +313,53 @@ map = dBx_transfer / upar_reynolds_transfer / upar_maxwell_transfer at k_y = 1 (
 records). **curvy3d:** same formula and layout (solver l.2632-2634) but one run average sampled at the subcrit cadence;
 FLUCS: window averages at sample_time (1.0 in production); summary writer combines them weighted by n_samples.
 
+## 11a. (g') `zp_envelopes` (kyenv), `ZPEnvelopesDiag` (D1a, 2026-11-30, branch `d1a-envelopes`)
+
+y-resolved envelopes and mean-field fluxes of the x–z Fourier **families** κ = (m_x, m_z), each standing for the
+conjugate pair ±(k_x, k_z): F = {1 ≤ m_x ≤ M_x, |m_z| ≤ M_z} ∪ {m_x = 0, 1 ≤ m_z ≤ M_z} (the k_x = k_z = 0 line =
+mean field excluded). Window averages (needs sample_time; same window/restart rules as §1 and kytavg), **f4, zlib**.
+Family y-function f_κ(y) = Σ_{m_y=−K_y}^{K_y} f(m_z, m_x, m_y) e^{ik_y y}, m_y ≥ 0 from the stored half space,
+m_y < 0 from conj f(−m_z, −m_x, |m_y|) (for m_x = 0 both come from the stored k_y = 0 plane and its partner); the
+real field of the family is f_κ e^{i(k_x x + k_z z)} + c.c., so x–z averages of products are 2 Re[a_κ b_κ*]. Computed
+on the GPU: one gather of the (4, n_fam, 2K_y+1) coefficients, one batched inverse FFT of length `ny_out` (exact
+trigonometric sums at y_j = jL_y/ny_out; products are exact for the y-mean when ny_out ≥ 2K_y+1).
+
+| variable | definition (per family, function of y) |
+|---|---|
+| env_Phi, env_Psi, env_dBpar, env_upar | 2\|f_κ\|² |
+| env_dyPhi, env_dyPsi | 2\|∂_y f_κ\|² |
+| flux_Psi | ⟨∂_xΦ Ψ⟩_xz = 2 Re[(ik_xΦ_κ) Ψ_κ*] |
+| flux_upar_R | ⟨∂_xΦ u∥⟩_xz = 2 Re[(ik_xΦ_κ) u∥_κ*] |
+| flux_upar_M | ⟨∂_xΨ δB∥⟩_xz = 2 Re[(ik_xΨ_κ) δB∥_κ*] |
+| corr_Phi_C, corr_Psi_C_re, corr_Psi_C_im (§1b, **only if listed** in `variables`) | 2 Re[Φ_κ* C_κ], 2 Re[Ψ_κ* C_κ], 2 Im[Ψ_κ* C_κ] |
+
+**C** = 2∂_yδB∥ = the curvature term of d/dt ∇⊥²Φ (`.cu` header and l.60: L[0][2] = −2ik_y/k⊥², i.e.
+∂_t∇⊥²Φ ⊃ +2∂_yδB∥; main.tex eq:Phi with κ_B = 1), C_k = 2ik_yδB∥_k.
+**Signs** (§10 conventions, confirmed: §4.2 check below and the earlier K1 budget test): the family's contribution to
+the mean fields is ∂_tΨ̄(y)|_κ = −∂_y flux_Psi, ∂_tū∥(y)|_κ = −∂_y(flux_upar_R − flux_upar_M). flux_* ≡ 0 for m_x = 0.
+**Sums** (all-mode coverage): Σ_κ mean_y(env_dyPhi + k_x² env_Phi) = ⟨|u⊥|²⟩_turb = `turb_alfvenic_comps[0]`, (Ψ) =
+`[3]`, Σ mean_y env_dBpar = `turb_dBpar_sq_profile[0]`, env_upar likewise; Σ_κ mean_y corr_Phi_C = ⟨ΦC⟩_turb =
+2⟨δB∥u_x⟩_turb, and with the line part added, ⟨ΦC⟩ = −(zplus_exch + zminus_exch)/2 (the u⊥-energy curvature
+exchange of the `energy` diag is −⟨ΦC⟩) and ⟨ΨC⟩ = −(zplus_exch − zminus_exch)/2; the y-integral of corr_Phi_C is
+−2Q̂_es,κ/(1+κ_β) (Q̂_es = −(1+κ_β)⟨δB∥u_x⟩).
+**k_y = 1 link to zp_streamer_kzkx:** with Ψ̂(1) = mean_y(flux_Psi e^{−iy}) and Ψ̄₁ = Ψ(0,0,1): Re[Ψ̄₁*(−i)Ψ̂(1)] =
+map(m_z, m_x) + map(−m_z, −m_x) of `dBx_streamer_transfer_kzkx`; Reynolds likewise with ū₁ and flux_upar_R; Maxwell
+= −Re[ū₁*(−i)M̂(1)]. (A Fourier projection at q is exact only for ny_out ≥ 2K_y+1+q; at the default the aliased
+m = ∓2K_y content is negligible: 4e-9 of the largest coefficient on REALTEST.)
+
+Options (`[output.kyenv]`, declared in `zpinch_fourier.toml`): `kx_max` 4.0, `kz_max` 6.0 (physical; M = round(k/Δk)
+from the run's box, clipped to the solved set with a message: L_x = 4π → M_x = 8, M_z = 6 → 110 families),
+`ny_out` −1 (→ 2K_y+1 = 85 for T1/T2; must be ≥ 2K_y+1), `variables` (default the nine of the table; the three §1b
+names are added only when listed). Production (Will, 2026-12-01): save 25, sample 1, all twelve variables (≈ 0.37 MB/record after zlib, ≈ 1.5 MB per 100 R/v_A); the "test" cadence uses the default nine.
+**Layout:** dense (time, kz, kx, y), kz = −M_z…M_z ascending, kx = 0…M_x, **NaN** in the 7 unused slots
+(m_x = 0, m_z ≤ 0); `n_samples` (time); static one-element arrays `M_x`, `M_z`, `ny_out`, `Lx`, `Ly`, `Lz` (dim
+`scalar`; FLUCS has no group attributes). NotImplementedError for unsupported dissipation comes from `ZPGrid` (shared by
+all zp_* diags), although nothing here depends on dissipation.
+**Reader:** `E = envelopes(sorted(glob("RUN/t*/output.kyenv.nc")))` (`D/zpinch_readers.py`): `E["t"]`, `E["n_samples"]`,
+`E["kx"]`, `E["kz"]`, `E["y"]`, `E["M_x"]`…, `E[var]` (nt, nkz, nkx, ny), `E["mean"][var]` = n_samples-weighted run mean
+(optional t0, t1); dedup through `load_diag`.
+**Verification (D1a, `runs/review/d1a_*.py`, runs `runs/d1a_test_V1`, `runs/d1a_test_chain`):** (1) CPU self-test on random 2/3-dealiased states (3 tiny grids incl. L_x = 2π, all 12 variables vs brute-force real-space x–z averages, signs included): ≤ 8.5e-15; Parseval ≤ 8e-16. On REALTEST t0500 (T1, single-sample records): 4.1 numpy reference (direct trigonometric sums) all 12 variables ≤ 7.8e-8 rel. (f4) [1e-6], unused slots NaN; 4.2 family k_y = 1 projections vs paired streamer-map entries ≤ 7.8e-8 of max|map| (3 records, dBx/Reynolds/Maxwell) [1e-6]; fraction of the k_y = 1 transfers captured by |k_x| ≤ 4, |k_z| ≤ 6: dBx 0.84–1.00, Reynolds 1.02–1.04, Maxwell 0.96–1.08; 4.3 Parseval (all-mode output, 14 620 families) vs turb_alfvenic_comps[0,3], turb_dBpar/upar profiles[0] ≤ 9.3e-10 [1e-6]; 4.4 families (0, 1…6) and (1,−3), (3,0), (8,±6) vs filtered real-space fields ≤ 7.6e-8 [1e-6]; 1b ⟨ΦC⟩, ⟨ΨC⟩ from the state ≤ 9.6e-9, vs energy exch with the line part ≤ 4.2e-8 [1e-6]. 4.5 chain (48×24×48, 4 × 5 R/v_A): increasing times, unique grid indices, n_samples 1 then 5, segment ends, same windows as kytavg, dedup of a duplicate record: 0 FAIL. Cost (RTX 6000 Ada, not the production GPU): sample 1.8–4.3 ms/call, execute 1.2–1.8 ms/call → at sample 1, save 25: 0.0033 % (T1) / 0.0022 % (T2) of the step cost. Size (zlib, saturated states): 30–31 kB per variable per record (raw 39.8 kB), 0.27 MB/record for the nine (T1 and T2) → 1.1 MB per 100 R/v_A at save 25 (0.55 at save 50); §1b +33 kB per variable per record.
+
 ## 12. (h) `zp_shells` (shells), `ZPShellTransferDiag`, l.767-896
 
 Instantaneous, f8, **box averages** (= the plotters' per-snapshot "−2 Σ_half" values). Shell edges as the
@@ -373,7 +421,7 @@ from flucs.systems.zpinch_fourier.zpinch_readers import load_diag, mean_profiles
 segs = lambda o: sorted(glob.glob(f"RUN/t[0-9][0-9][0-9][0-9]/output.{o}.nc"))   # chain order
 t, d = load_diag(segs("0d"), "energy")          # dict name -> (nt, ...); complex vars recombined; dims/static no time axis
 ```
-`load_diag(paths, diag, names=None, dedup=True)` (l.58-109): concatenates all groups of all files in the given order
+`load_diag(paths, diag, names=None, dedup=True)` (l.58-109); `envelopes(paths, t0, t1)` for zp_envelopes (§11a): concatenates all groups of all files in the given order
 (no overlap handling: segments of a chain do not overlap); dedup as §1. Analysis consumer: `R/f_analyse.py`
 (Q/Q_MHD series, two-state labels, spectra pile-up, maps per state, kpar per state). curvy3d-format summary for
 build_registry.py / make_flux_table.py: `runs/tools/flucs_summary_nc.py` (`heatflux` = Q̂_es(κ_P(1+κ_β)−2)/(2(1+κ_β)),

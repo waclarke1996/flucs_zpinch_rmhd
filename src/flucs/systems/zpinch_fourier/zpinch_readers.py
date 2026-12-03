@@ -7,6 +7,7 @@ Readers for the Z-pinch run-time outputs (Stage 4a). CPU only (numpy, netCDF4).
     P = mean_profiles(["RUN/t0100/output.1d.nc", ...], nx=256, ny=128)
     P["x"], P["uy_x"]          # (y,z)-averaged u_y(x) = d_x Phi, shape (nt, nx)
     P["y"], P["dBx_y"]         # (x,z)-averaged dB_x(y) = -d_y Psi, shape (nt, ny)
+    E = envelopes(sorted(glob.glob("RUN/t*/output.kyenv.nc")))   # zp_envelopes (D1a): E["env_Phi"], E["mean"][...]
 
 Segments (a restart chain) are concatenated in the order given; all netCDF
 groups of each file (one per run) are read in group order.
@@ -200,3 +201,35 @@ def kpar_table(paths, t0=-np.inf, t1=np.inf, mask=None):
             "kz_rms": comb["lab"], "k_par": comb["full"], "k_par_large": comb["large"],
             "k_par_wrong": comb["wrong"], "chi": chi,
             "b_rms": np.sqrt(d["b2"][sel].mean()) if n else np.nan, "n": n}
+
+
+ENVELOPE_NAMES = ("env_Phi", "env_dyPhi", "env_Psi", "env_dyPsi", "env_dBpar", "env_upar",
+                  "flux_Psi", "flux_upar_R", "flux_upar_M", "corr_Phi_C", "corr_Psi_C_re", "corr_Psi_C_im")
+
+
+def envelopes(paths, t0=-np.inf, t1=np.inf):
+    """
+    zp_envelopes (D1a) records of a chain (output.kyenv.nc segments, in order), deduplicated via load_diag.
+    Returns a dict: t (nt,), n_samples (nt,), kx (nkx,) = 0..M_x dk_x, kz (nkz,) = -M_z..M_z dk_z, y (ny_out,),
+    M_x, M_z, ny_out, Lx, Ly, Lz (scalars), each stored variable as (nt, nkz, nkx, ny_out) float64 (NaN in the
+    unused slots m_x = 0, m_z <= 0), and mean[<var>] = run mean over t0 <= t <= t1 weighted by n_samples
+    (records with n_samples = 1, e.g. t = 0, count once).
+    """
+    t, d = load_diag(paths, "zp_envelopes")
+    out = {"t": t, "n_samples": np.asarray(d.get("n_samples", np.ones(len(t))), float)}
+    for k in ("kx", "kz", "y"):
+        out[k] = np.asarray(d[k], float)
+    for k in ("M_x", "M_z", "ny_out", "Lx", "Ly", "Lz"):
+        if k in d:
+            v = float(np.ravel(d[k])[0])
+            out[k] = int(round(v)) if k in ("M_x", "M_z", "ny_out") else v
+    sel = (t >= t0) & (t <= t1)
+    w = out["n_samples"][sel]
+    out["mean"] = {}
+    for k in ENVELOPE_NAMES:
+        if k not in d:
+            continue
+        a = np.asarray(d[k], float)
+        out[k] = a
+        out["mean"][k] = (np.tensordot(w, a[sel], axes=1) / w.sum()) if w.sum() > 0 else np.full(a.shape[1:], np.nan)
+    return out
