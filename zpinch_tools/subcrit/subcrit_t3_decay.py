@@ -7,7 +7,8 @@ Subcritical tooling, test 3 (chains, GPU): the decay rule inside chain_run.sh wi
          (E_turb ~ exp(-0.05 t) or faster): expect check-decay "decayed" at t = 300 -> EARLY_STOP, FINAL, outcome.
     SAT  kP 2.26, kb 0.283 (A2, supercritical), kick E = 1, --t-end 600, no auto_extend: must not be stopped
          (checks at t = 100..600, including the "decaying" rule at 500 and 600).
-  check WORKDIR: verdicts, EARLY_STOP text, FINAL, point.json ic / outcome, assess.log entries.
+  check WORKDIR: verdicts, EARLY_STOP text, FINAL, point.json ic / outcome, assess.log entries, and the "decaying"
+    persistence (two consecutive checks) on DEC's real data and SEG_OK check times (in process, decayed rule off).
 run.sh (in WORKDIR) runs setup, both chains (CAMPAIGN_PY = the branch campaign.py), check.
 Copy: flucs/zpinch_tools/subcrit/.
 """
@@ -69,6 +70,25 @@ def check(work):
     ic = p.get("ic", {})
     R.check("DEC: ic provenance (kick, E 0.05, seed, partition)", ic.get("type") == "kick" and
             ic.get("kick", {}).get("energy") == 0.05 and ic["kick"].get("partition") == [0.25] * 4, str(ic)[:160])
+    # persistence wiring on the real DEC data (in process, nothing written): check_times = SEG_OK end times; with the
+    # "decayed" rule disabled (DECAY_FRAC 0) and DECAYING_T_MIN 200, "decaying" holds at 200 and 300 but fires only at
+    # the second consecutive check (300); at checks [100, 200] it is pending
+    camp = sc.campaign()
+    ct = camp.check_times(dec)
+    sd = camp.subcrit_series(dec, p)
+    keep = camp.DECAY_FRAC, camp.DECAYING_T_MIN
+    camp.DECAY_FRAC, camp.DECAYING_T_MIN = 0.0, 200.0
+    try:
+        single = [camp.decay_verdict(sd, x)[0] for x in ct]
+        v2, i2 = camp.decay_verdict_checked(sd, ct[:2])
+        v3, i3 = camp.decay_verdict_checked(sd, ct[:3])
+    finally:
+        camp.DECAY_FRAC, camp.DECAYING_T_MIN = keep
+    R.check("DEC: persistence (decayed off, DECAYING_T_MIN 200): single checks [None, decaying, decaying]; two "
+            "consecutive: pending at 200, fires at 300", len(ct) == 3 and max(abs(a - b) for a, b in zip(ct, (100, 200, 300))) < 0.1 and
+            single == [None, "decaying", "decaying"] and v2 is None and i2.get("decaying_pending") and v3 == "decaying",
+            f"check_times {ct}; single {single}; at 200 {v2} (pending {i2.get('decaying_pending')}); at 300 {v3} "
+            f"(rate {i3.get('rate', float('nan')):.3e})")
     al = open(os.path.join(dec, "assess.log"), encoding="utf-8", errors="replace").read()
     R.info("DEC assess.log: " + " | ".join(x[20:140] for x in al.strip().splitlines()))
     # SAT
@@ -82,7 +102,6 @@ def check(work):
     for x in al[-2:]:
         R.info("SAT " + x[20:200])
     cfg = json.load(open(os.path.join(sat, "point.json")))
-    camp = sc.campaign()
     s = camp.subcrit_series(sat, cfg)
     R.info(f"SAT: E_turb(0) {s['e_turb0']:.3f}, <E_turb> t>=300 {s['E_turb'][s['t'] >= 300].mean():.3f}, "
            f"<max_y dBx> t>=300 {s['dbx'][s['t'] >= 300].mean():.3f}")

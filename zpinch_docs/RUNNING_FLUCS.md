@@ -202,6 +202,10 @@ $PY $C workers ROOT --workers h200:2,a100:1 [--camp PATH]    # worker folders; p
     50 R/vA, 2000 resamples, fixed seed). Calibration (subcrit_t3_rules.py): sigma_boot is 13-32 % low on synthetic
     white / AR(1) noise (few blocks per window), so the 3 sigma test alone is not conservative; the minimum rate is
     what excludes the saturated prod4 runs (subcrit_realdata_decaying.txt: 0 false "decaying").
+    Persistence: "decaying" fires only if it also held at the previous check (end of the previous validated segment,
+    SEG_OK time; recomputed from the same data, no state kept): with 100-R/vA segments the earliest "decaying" is at
+    t = 600; a transient dip decaying at one check only never fires. "decayed" fires at once. assess.log notes a
+    one-check "decaying" as "needs two consecutive".
   Either -> EARLY_STOP "tEEEE decayed|decaying t=... [rate=...]" -> assess: FINAL with that outcome. assess (subcrit)
   never extends a run with a decay trend, and starts statistics at max(t_sat + 50, t_stat_min).
 - Lines: ROOT/lines/LINE.json (points, history, phase scan|bisect, bracket, edge, status). The lane worker calls

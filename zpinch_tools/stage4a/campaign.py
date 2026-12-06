@@ -120,6 +120,10 @@ DECAY_T_MIN, DECAY_WIN, DECAY_FRAC = 300.0, 200.0, 1e-3
 #   white-noise formula x sqrt(2 tau_int) underestimated sigma for correlated noise (7/400 false 3 sigma on AR(1)).
 #   The same significance test (no significant negative trend; no minimum rate) decides whether a "not saturated
 #   (cap)" line member may advance (together with <max_y dBx> >= DBX_MAX over that window).
+#   Persistence (Will 2026-12-06): "decaying" fires only if it also held at the previous check (the end time of the
+#   previous validated segment, read from its SEG_OK; checks run after every segment): decay_verdict_checked. The
+#   previous verdict is recomputed from the same (immutable) segment data, so no state is kept between checks.
+#   "decayed" fires at once.
 DECAYING_T_MIN, DECAYING_WIN, DECAYING_NSIG = 500.0, 500.0, 3.0
 # DECAYING_MIN_RATE = ln 2 / 500 per R/vA (at least a halving per window; Will 2026-12-06): saturated interchange-only
 #   prod4 runs (no streamer, smooth E_turb) show significant "trends" of 4e-6..7e-4 per R/vA over 500-windows
@@ -546,6 +550,36 @@ def decay_verdict(sr, t_end=None):
     return None, info
 
 
+def check_times(run):
+    """End times (SEG_OK) of a chain's validated segments = the times of its decay checks."""
+    return [float(open(os.path.join(run, x, "SEG_OK")).read().split()[0]) for x in seg_names(run)
+            if os.path.exists(os.path.join(run, x, "SEG_OK"))]
+
+
+def decay_verdict_checked(sr, t_checks):
+    """
+    decay_verdict at the last check t_checks[-1] with persistence for "decaying": it is returned only if
+    decay_verdict also gave "decaying" at the previous check t_checks[-2]; otherwise (None, info) with
+    info["decaying_pending"] = True. info["decaying_prev"] = the previous check's verdict (when computed).
+    Each check is evaluated at the last series record at or before its time (SEG_OK holds the solver's exact end
+    time, e.g. 200.01, the records may sit at 200.0), so the current check equals decay_verdict(sr) at the last record.
+    """
+    t = np.asarray(sr["t"])
+
+    def snap(x):
+        k = t <= x + 1e-6
+        return float(t[k][-1]) if k.any() else float(x)
+    what, info = decay_verdict(sr, snap(t_checks[-1]))
+    if what == "decaying":
+        tp = snap(t_checks[-2]) if len(t_checks) > 1 else None
+        prev = decay_verdict(sr, tp)[0] if tp is not None else None
+        info.update(decaying_prev=prev, t_prev_check=tp)
+        if prev != "decaying":
+            what = None
+            info["decaying_pending"] = True
+    return what, info
+
+
 def check_decay(a):
     """
     after each segment (chain_run.sh, runs with "decay_check": true): exit 20 and write RUN/EARLY_STOP
@@ -558,13 +592,15 @@ def check_decay(a):
     cfg = json.load(open(os.path.join(run, "point.json")))
     sr = subcrit_series(run, cfg)
     forced = cfg["run_id"] in [x for x in os.environ.get("CAMPAIGN_TEST_FORCE_DECAY", "").split(",") if x]
-    what, info = decay_verdict(sr)
+    what, info = decay_verdict_checked(sr, check_times(run))
     if forced:
         what = "decayed"
     done = [x for x in seg_names(run) if os.path.exists(os.path.join(run, x, "SEG_OK"))]
     msg = (f"t={info['t_end']:g} E_turb/E_turb(t={T_REF:g}) {info.get('decay_ratio', np.nan):.3e} "
            f"slope200 {info.get('decay_slope', np.nan):.3e} max dBx {info.get('decay_dbx_max', np.nan):.3f}"
-           + (f" slope500 {info['trend_slope']:.3e} +- {info['trend_sigma']:.3e}" if "trend_slope" in info else ""))
+           + (f" slope500 {info['trend_slope']:.3e} +- {info['trend_sigma']:.3e}" if "trend_slope" in info else "")
+           + (f" decaying at this check only (previous check t={info['t_prev_check']}: "
+              f"{info['decaying_prev'] or 'none'}): needs two consecutive" if info.get("decaying_pending") else ""))
     with open(os.path.join(run, "assess.log"), "a") as fh:
         fh.write(f"{datetime.datetime.now().isoformat(timespec='seconds')} check-decay {what or 'none'} {msg}"
                  f"{' (TEST: forced)' if forced else ''}\n")
@@ -661,7 +697,7 @@ def assess(a):
     t_end = float(t[-1])
     t_min = sub["t_stat_min"] if sub else 0.0
     if sub:                                # a decay trend is never extended: FINAL with outcome decayed / decaying
-        what, dinfo = decay_verdict(subcrit_series(run, cfg))
+        what, dinfo = decay_verdict_checked(subcrit_series(run, cfg), check_times(run))
         if what:
             reason = f"{done[-1]} {what} t={dinfo['t_end']:g}" + (f" rate={dinfo['rate']:.4e}" if "rate" in dinfo
                                                                    else "")

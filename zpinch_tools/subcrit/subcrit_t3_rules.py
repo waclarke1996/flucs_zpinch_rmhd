@@ -2,7 +2,7 @@
 """
 Subcritical tooling, test 3 (rules part, CPU): campaign.decay_verdict / log_trend / _cap_may_advance on synthetic
 E_turb(t), max_y dBx(t) series with known answers (module thresholds, no test overrides; reference E_turb(T_REF),
-block-bootstrap trend sigma, DECAYING_MIN_RATE = ln 2 / 500).
+block-bootstrap trend sigma, DECAYING_MIN_RATE = ln 2 / 500, "decaying" only at two consecutive checks).
 Copy: flucs/zpinch_tools/subcrit/subcrit_t3_rules.py.   Usage: python subcrit_t3_rules.py [CAMPAIGN_PY]
 """
 import importlib.util
@@ -78,6 +78,41 @@ for name, s, tends, want in cases:
                         if k in info)
         print(f"{'PASS' if ok else 'FAIL'} {name} [t_end {te}]: got {got}, want {want};{extra}")
 
+# persistence (Will 2026-12-06): decay_verdict_checked over check sequences (every 100 R/vA = default subcrit segment
+#   length, 100..1000): "decaying" fires only at the second consecutive decaying check; "decayed" at once.
+#   Want = (first check where decay_verdict alone fires, first check where decay_verdict_checked fires).
+dip = 10 * np.exp(np.where(t < 400, 0, np.where(t < 500, -0.02 * (t - 400), -2 + 0.04 * np.clip(t - 500, 0, 50)))
+                  + 0.02 * rng.normal(size=t.size))
+checks = list(range(100, 1001, 100))
+pers = [("exp decay rate 0.03 (decayed)", cases[0][1], (300, "decayed"), (300, "decayed")),
+        ("slow decay 0.004 + red noise", cases[2][1], (500, "decaying"), (600, "decaying")),
+        ("fast drop x1e-4, then rate 0.01", sr(e7, lowb), (500, "decaying"), (600, "decaying")),
+        ("transient dip (rate 0.02 over 400..500, back by 550)", sr(dip, lowb), (500, "decaying"), (None, None)),
+        ("stationary red noise", stat, (None, None), (None, None))]
+for name, s_, want1, want2 in pers:
+    got1 = next(((c, w) for c in checks for w in [C.decay_verdict(s_, c)[0]] if w), (None, None))
+    got2, pend = (None, None), []
+    for i in range(len(checks)):
+        w, inf = C.decay_verdict_checked(s_, checks[:i + 1])
+        pend += [checks[i]] if inf.get("decaying_pending") else []
+        if w:
+            got2 = (checks[i], w)
+            break
+    ok = got1 == want1 and got2 == want2
+    nfail += not ok
+    print(f"{'PASS' if ok else 'FAIL'} persistence, {name}: single check {got1}, two consecutive {got2} "
+          f"(want {want1}, {want2}); pending at {pend}")
+# check_times: SEG_OK end times of the validated segments, in segment order (unfinished segments skipped)
+import tempfile  # noqa: E402
+with tempfile.TemporaryDirectory() as d:
+    for nm, tx in (("t0100", "100.0 x"), ("t0200", "200.0 x"), ("t0300", None)):
+        os.makedirs(os.path.join(d, nm))
+        if tx:
+            open(os.path.join(d, nm, "SEG_OK"), "w").write(tx + "\n")
+    ct = C.check_times(d)
+nfail += ct != [100.0, 200.0]
+print(f"{'PASS' if ct == [100.0, 200.0] else 'FAIL'} check_times from SEG_OK: {ct}")
+
 # DECAYING_MIN_RATE: default ln 2 / 500; with it a smooth 1e-4 drift is not "decaying", 0.004 is; with 0 it would be
 ok = abs(C.DECAYING_MIN_RATE - np.log(2) / 500) < 1e-15 and abs(C.T_REF - 50.0) < 1e-12 and C.BOOT_BLOCK >= 50.0
 nfail += not ok
@@ -120,10 +155,13 @@ print(f"{'PASS' if np.isnan(g3) else 'FAIL'} log_trend: window 90 R/vA < 2 block
 print("INFO (previous white-noise x sqrt(2 tau_int) formula: |slope| > 3 sigma in 7/400 = 1.8 % of AR(1) tau 10 windows)")
 # false "decaying" on stationary noise with the full rule (3 sigma AND rate >= DECAYING_MIN_RATE), AR(1) tau 10 / 25
 for tau in (10.0, 25.0):
-    nf = 0
+    nf = n2 = 0
     for _ in range(200):
-        nf += C.decay_verdict(sr(10 * np.exp(red(t.size, tau=tau)), lowb), 500)[0] == "decaying"
-    print(f"INFO full decaying rule on stationary AR(1) (tau {tau:g}, sd 0.3) at t_end 500: {nf}/200 false 'decaying'")
+        s_ = sr(10 * np.exp(red(t.size, tau=tau)), lowb)
+        nf += C.decay_verdict(s_, 500)[0] == "decaying"
+        n2 += C.decay_verdict_checked(s_, [500, 600])[0] == "decaying"
+    print(f"INFO full decaying rule on stationary AR(1) (tau {tau:g}, sd 0.3): {nf}/200 false 'decaying' at the single "
+          f"check 500; {n2}/200 with persistence (checks 500 and 600)")
 
 # cap rule of line-advance
 cap = [(dict(slope=-1e-4, sigma=1e-4, dbx_mean=0.8), True), (dict(slope=-4e-4, sigma=1e-4, dbx_mean=0.8), False),
