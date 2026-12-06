@@ -14,11 +14,18 @@
 #   while sacct does not positively report a terminal state for the owner job.
 # Safety: two consecutive failed runs in this worker -> the worker stops (exit 3), so a broken GPU/node cannot mark
 #   the whole list failed. ROOT/queue/STOP_WORKERS: every worker exits after its current run (drain).
+# Subcritical campaign: lane.cfg may set CAMP (the campaign.py of the worker and of its chains, exported as
+#   CAMPAIGN_PY; default ~/flucs_work/runs/stage4a/campaign.py). After a run is done (FINAL), if its point.json has
+#   "line": "<LINE>", `campaign.py line-advance ROOT LINE` makes and enqueues the next member of that continuation
+#   line (or ends / pauses the line); a failure is logged, the worker continues. Run ids may end in -<tier>.
 set -u
 here=$(pwd)
 # shellcheck disable=SC1091
 . "$here/lane.cfg"
 Q=$ROOT/queue
+CAMP=${CAMP:-~/flucs_work/runs/stage4a/campaign.py}
+export CAMPAIGN_PY=$CAMP
+PY=~/flucs_work/.venv/bin/python
 export PATH=$PATH:/usr/local/shared/slurm/bin
 export PYTHONDONTWRITEBYTECODE=1
 me="$(basename "$here") ${SLURM_JOB_ID:-nojob} $(hostname)"
@@ -35,7 +42,7 @@ job_ended() {   # 0 only if sacct reports a terminal state for job $1
 
 eligible() {    # entry name -> is its tier in CLASSES?
     local c
-    for c in $CLASSES; do case "$1" in *-"$c"-*) return 0 ;; esac; done
+    for c in $CLASSES; do case "$1" in *-"$c"-*|*-"$c") return 0 ;; esac; done
     return 1
 }
 
@@ -76,6 +83,11 @@ while true; do
         mv "$Q/claimed/$e" "$Q/done/$e" && mv "$Q/claimed/$e.owner" "$Q/done/$e.owner"
         log "done $e: $(cat "$run/FINAL")"
         nfail=0
+        line=$(sed -n 's/^ *"line": *"\([^"]*\)".*/\1/p' "$run/point.json" | head -1)
+        if [ -n "$line" ]; then
+            $PY "$CAMP" line-advance "$ROOT" "$line" 2>&1 | grep -v -i "cupy\|warn" | sed "s/^/$(date -Is) line-advance: /"
+            [ "${PIPESTATUS[0]}" = 0 ] || log "WARNING: line-advance $line failed (see above): line not advanced"
+        fi
     else
         mv "$Q/claimed/$e" "$Q/failed/$e" && mv "$Q/claimed/$e.owner" "$Q/failed/$e.owner"
         log "FAILED $e (rc $rc): see $run/chain.log"

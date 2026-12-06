@@ -55,8 +55,9 @@ if os.environ.get("CAMPAIGN_TEST_RULE"):
 LANE = os.path.join(HERE, "lane_worker.sh")
 # on-disk sizes (ZFS compresses the padded zeros of a state; outputs are incompressible): measured 2026-11-16
 DISK_STATE = dict(T1=0.080, T2=0.159, T3=0.24)      # GB on disk per state.nc (T3 scaled)
-DISK_OUT = dict(T1=0.0129, T2=0.0162, T3=0.0195)    # GB per 100 R/vA, all run-time outputs incl. Stage 4b
-                                                   # spectra and zp_kxky (T1 measured, T2/T3 scaled)
+DISK_OUT = dict(T1=0.0144, T2=0.0177, T3=0.0210)    # GB per 100 R/vA, all run-time outputs incl. Stage 4b
+                                                   # spectra and zp_kxky (T1 measured, T2/T3 scaled) and
+                                                   # output.kyenv.nc (D1a, +0.0015; added 2026-12-06)
 DISK_SNAP = dict(T1=0.038, T2=0.079, T3=0.118)     # GB: float32 snapshot in a summary .nc (optional)
 DISK_FIXED = 0.003                                 # GB per run: summary without snapshot, logs, inputs
 AMP, SEED = 1e-5, 257
@@ -84,6 +85,42 @@ CADENCE = {
              ("kytavg", 5.0, 1.0, ['{name = "zp_streamer_kzkx"}']), ("shells", 2.5, None, ['{name = "zp_shells"}']),
              ("kyenv", 5.0, 1.0, ['{name = "zp_envelopes"}'])],
 }
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Subcritical campaign (tasks/subcritical_tooling_claude_code_task.md; decisions confirmed by Will 2026-12-04/06).
+# All of it is keyed on point.json fields that prod4 runs do not have ("ic", "mode": "subcrit", "line"), so the
+# prod4 behaviour (make / extend / assess / lanes with default options) is unchanged.
+# ---------------------------------------------------------------------------------------------------------------
+SUBCRIT = dict(t_init=1500.0, t_stat=1000.0, t_stat_max=4000.0, ext=500.0)
+T_STAT_MIN = {"kick": 500.0, "kick+streamer": 500.0, "continuation": 300.0, "scaled": 300.0}
+KICK = dict(kperp_max=3.0, kz_max=2.0, partition=[0.25, 0.25, 0.25, 0.25])
+STREAMER_A, STREAMER_R = 1.2, 9.0                    # streamer-seeded kick defaults (--streamer A,R)
+# "decayed" (§0): t_end >= DECAY_T_MIN; over [t_end - DECAY_WIN, t_end]: log-linear slope of E_turb < 0,
+#   E_turb(t_end) < DECAY_FRAC x E_turb(t = 0) and max_y dBx < DBX_MAX at every record.
+DECAY_T_MIN, DECAY_WIN, DECAY_FRAC = 300.0, 200.0, 1e-3
+# "decaying" (Will 2026-12-06): t_end >= DECAYING_T_MIN; over [t_end - DECAYING_WIN, t_end]: slope of ln E_turb < 0
+#   at more than DECAYING_NSIG sigma (sigma = OLS error x sqrt(2 tau_int) of the residuals) and max_y dBx < DBX_MAX
+#   at every record. The same trend test (no significant negative trend) decides whether a "not saturated (cap)"
+#   line member may advance (together with <max_y dBx> >= DBX_MAX over that window).
+DECAYING_T_MIN, DECAYING_WIN, DECAYING_NSIG = 500.0, 500.0, 3.0
+# optional extra condition for "decaying" (default 0 = off, i.e. the rule exactly as decided): fitted rate
+#   -slope >= DECAYING_MIN_RATE. Saturated interchange-only prod4 runs (no streamer, smooth E_turb) show 3-40 sigma
+#   "trends" of 4e-6..7e-4 per R/vA over 500-windows (runs/review/subcrit_realdata_decaying.txt); ln 2 / 500 = 1.4e-3
+#   (at least a halving per window) would exclude all of them.
+DECAYING_MIN_RATE = 0.0
+DBX_MAX = 0.5
+STREAMER_TOL = 0.25                                  # outcome: fraction of time with |max_y dBx - n| < STREAMER_TOL
+BISECT_DEPTH = 2                                     # bisection levels in log kappa_beta at a line's edge
+DONOR_STATE = "donor_state.nc"                       # copy of the donor's final validated state in the run folder
+# tiny-grid tests only: CAMPAIGN_TEST_DECAY="DECAY_T_MIN,DECAY_WIN,DECAYING_T_MIN,DECAYING_WIN,T_INIT,T_STAT,
+#   T_STAT_MAX,EXT,T_STAT_MIN"; CAMPAIGN_TEST_FORCE_DECAY="run_id,run_id": check-decay reports "decayed" for those
+#   runs at their first check (to test the line logic deterministically)
+if os.environ.get("CAMPAIGN_TEST_DECAY"):
+    _v = [float(x) for x in os.environ["CAMPAIGN_TEST_DECAY"].split(",")]
+    DECAY_T_MIN, DECAY_WIN, DECAYING_T_MIN, DECAYING_WIN = _v[:4]
+    SUBCRIT = dict(t_init=_v[4], t_stat=_v[5], t_stat_max=_v[6], ext=_v[7])
+    T_STAT_MIN = {k: _v[8] for k in T_STAT_MIN}
 
 
 def grid_points():
@@ -151,10 +188,23 @@ def segment_toml(cfg, tfinal, prev):
     for name, save, sample, diags in CADENCE[cfg["cadence"]]:
         outs.append(f"[output.{name}]\nsave_time = {save!r}\n" + (f"sample_time = {sample!r}\n" if sample else "")
                     + f"diags = [{', '.join(diags)}]\n")
+    ic = cfg.get("ic")
+    donor = bool(ic and ic.get("donor"))
     rst = (f'restart_from = "../{prev}/state.nc"\n' if prev else "") + \
         "write_restart_file = true\nwrite_steps = 1000000000  # no periodic restarts: only the final (validated) one\n"
-    init = (f'method = "white_noise"{"  # ignored: restart" if prev else ""}\namplitude = {cfg["amplitude"]!r}\n'
-            f'rand_seed = {cfg["seed"]}\n')
+    if donor and not prev:      # first segment of a continuation / scaled run: start from the donor copy at t = 0
+        rst = f'restart_from = "../{DONOR_STATE}"\nreset_time = true  # time counted from the donor state\n' + \
+            (f"scale_fields = {[float(x) for x in ic['scale_fields']]!r}\n"
+             if any(float(x) != 1.0 for x in ic["scale_fields"]) else "") + rst
+    if ic and ic.get("kick"):
+        k = ic["kick"]
+        init = (f'method = "kick"{"  # ignored: restart" if prev else ""}\nenergy = {k["energy"]!r}\n'
+                f'kperp_max = {k["kperp_max"]!r}\nkz_max = {k["kz_max"]!r}\n'
+                f'partition = {[float(x) for x in k["partition"]]!r}\nrand_seed = {k["seed"]}\n'
+                f'streamer_amp = {k["streamer_amp"]!r}\nstreamer_upar_ratio = {k["streamer_upar_ratio"]!r}\n')
+    else:
+        init = (f'method = "white_noise"{"  # ignored: restart" if prev or donor else ""}\n'
+                f'amplitude = {cfg["amplitude"]!r}\nrand_seed = {cfg["seed"]}\n')
     return f"""# {cfg['run_id']} (campaign.py chain segment; restart chain run by run.sh = chain_run.sh)
 [setup]
 system = "ZPinchFourier"
@@ -241,14 +291,107 @@ def make(a):
                nu_perp=a.nu_perp if a.nu_perp is not None else NU_PERP,
                nu_z=a.nu_z if a.nu_z is not None else T["nu_z"], seg=a.seg, cadence=a.cadence,
                amplitude=AMP, seed=SEED, gamma_damped=round(gd, 4), auto_extend=bool(a.auto_extend))
-    t_end = t_initial(gd, a.seg) if a.t_end == "auto" else float(a.t_end)
+    ic_type = getattr(a, "ic", None)
+    mode = getattr(a, "mode", "prod") or "prod"
+    if ic_type:
+        cfg["ic"] = make_ic(a, ic_type)
+    if mode == "subcrit":
+        tsm = a.t_stat_min if getattr(a, "t_stat_min", None) is not None else T_STAT_MIN.get(ic_type or "kick")
+        cfg.update(mode="subcrit", decay_check=True, subcrit=dict(SUBCRIT, t_stat_min=float(tsm)))
+    if getattr(a, "line", None):
+        cfg["line"] = a.line
+    if a.t_end == "auto":
+        t_end = SUBCRIT["t_init"] if mode == "subcrit" else t_initial(gd, a.seg)
+    else:
+        t_end = float(a.t_end)
     cfg["t_init"] = t_end
     os.makedirs(run)
-    with open(os.path.join(run, "point.json"), "w") as fh:
-        json.dump(cfg, fh, indent=1)
-    new = add_segments(run, cfg, t_end)
+    try:
+        if cfg.get("ic", {}).get("donor"):
+            copy_donor_state(cfg["ic"]["donor"], run)
+        write_point(run, cfg)
+        new = add_segments(run, cfg, t_end)
+    except BaseException:
+        shutil.rmtree(run, ignore_errors=True)
+        raise
     print(f"{run}: {rid} kP {kP:.4f} kb {kb:.4f} {tier} grid {cfg['nx']}x{cfg['ny']}x{cfg['nz']} gamma_d {gd:.3f}; "
-          f"segments {new[0]}..{new[-1]} (t_end {t_end:g})")
+          f"segments {new[0]}..{new[-1]} (t_end {t_end:g})"
+          + (f"; ic {cfg['ic']['type']}" if "ic" in cfg else "") + (f"; mode {mode}" if mode != "prod" else ""))
+    if getattr(a, "enqueue", False):
+        enqueue(os.path.dirname(run), rid, tier, getattr(a, "rank", 10))
+
+
+def write_point(run, cfg):
+    """point.json, atomically (json indent 1: chain_run.sh greps '"auto_extend": true' / '"decay_check": true')."""
+    tmp = os.path.join(run, "point.json.tmp")
+    with open(tmp, "w") as fh:
+        json.dump(cfg, fh, indent=1)
+    os.replace(tmp, os.path.join(run, "point.json"))
+
+
+def final_state(run):
+    """(path, time) of a chain's final validated state: state.nc of its last SEG_OK segment."""
+    done = [x for x in seg_names(run) if os.path.exists(os.path.join(run, x, "SEG_OK"))]
+    if not done or not os.path.exists(os.path.join(run, done[-1], "state.nc")):
+        raise SystemExit(f"{run}: no validated state (last SEG_OK segment without state.nc)")
+    return os.path.join(run, done[-1], "state.nc"), float(open(os.path.join(run, done[-1], "SEG_OK")).read().split()[0])
+
+
+def make_ic(a, ic_type):
+    """the "ic" provenance entry of point.json (kick options or donor run, scale factors)."""
+    ic = dict(type=ic_type, kick=None, donor=None, scale_fields=[1.0, 1.0, 1.0, 1.0])
+    if ic_type in ("kick", "kick+streamer"):
+        if a.kick_energy is None:
+            raise SystemExit("--ic kick needs --kick-energy E (box energy; E_ref from `campaign.py e-ref RUN`)")
+        sa, sr = ((float(x) for x in a.streamer.split(",")) if a.streamer else (STREAMER_A, STREAMER_R)) \
+            if ic_type == "kick+streamer" else (0.0, 0.0)
+        part = [float(x) for x in a.kick_partition.split(",")] if a.kick_partition else KICK["partition"]
+        ic["kick"] = dict(energy=float(a.kick_energy), kperp_max=float(a.kick_kperp_max), kz_max=float(a.kick_kz_max),
+                          partition=part, seed=int(a.kick_seed), streamer_amp=sa, streamer_upar_ratio=sr)
+        if a.donor:
+            raise SystemExit("--donor is for --ic continuation|scaled")
+    elif ic_type in ("continuation", "scaled"):
+        if not a.donor:
+            raise SystemExit(f"--ic {ic_type} needs --donor RUN")
+        drun = os.path.abspath(a.donor)
+        src, t_src = final_state(drun)
+        dp = json.load(open(os.path.join(drun, "point.json")))
+        ic["donor"] = dict(run_id=dp["run_id"], run=drun, state_src=src, t_state=t_src, state=DONOR_STATE,
+                           final=os.path.exists(os.path.join(drun, "FINAL")),
+                           parameters={k: dp.get(k) for k in ("kP", "kb", "tier", "nx", "ny", "nz", "nu_perp", "nu_z")})
+        if a.scale:
+            ic["scale_fields"] = [float(x) for x in a.scale.split(",")]
+            if len(ic["scale_fields"]) != 4:
+                raise SystemExit("--scale needs four factors s_Phi,s_Psi,s_dBpar,s_upar")
+        if ic_type == "scaled" and not a.scale:
+            raise SystemExit("--ic scaled needs --scale s1,s2,s3,s4")
+    else:
+        raise SystemExit(f"unknown --ic {ic_type}")
+    return ic
+
+
+def copy_donor_state(donor, run):
+    """copy the donor's final validated state into RUN/donor_state.nc (the donor folder is only read)."""
+    dst = os.path.join(run, DONOR_STATE)
+    shutil.copyfile(donor["state_src"], dst + ".tmp")
+    if os.path.getsize(dst + ".tmp") != os.path.getsize(donor["state_src"]):
+        raise SystemExit(f"copy of {donor['state_src']} incomplete")
+    os.replace(dst + ".tmp", dst)
+
+
+def enqueue(root, rid, tier, rank=10):
+    """ROOT/queue/todo/<tier>/NN_<run_id> (claimed by lane workers in name order; line points use rank 0)."""
+    q = os.path.join(root, "queue")
+    for d in ("todo/T1", "todo/T2", "todo/T3", "claimed", "done", "failed"):
+        os.makedirs(os.path.join(q, d), exist_ok=True)
+    known = {e.split("_", 1)[1] for d in ("todo/T1", "todo/T2", "todo/T3", "claimed", "done", "failed")
+             for e in os.listdir(os.path.join(q, d)) if "_" in e and not e.endswith(".owner")}
+    if rid in known:
+        print(f"   {rid} already in {q}: not enqueued again")
+        return
+    with open(os.path.join(q, "todo", tier, f"{int(rank):02d}_{rid}"), "w") as fh:
+        fh.write(rid + "\n")
+    print(f"   enqueued {q}/todo/{tier}/{int(rank):02d}_{rid}")
 
 
 def extend(a):
@@ -259,6 +402,165 @@ def extend(a):
     new = add_segments(run, cfg, float(a.t_end))
     print(f"{run}: added {len(new)} segments {new[0] if new else ''}..{new[-1] if new else ''}; "
           f"run.sh updated; resubmit the folder")
+
+
+def _imports():
+    """the same sys.path additions as assess (reference curvy3d diagnostics, runs/tools, flucs/src)."""
+    import sys
+    for p in (os.path.join("~/flucs_work", "reference", "curvy3d"), "~/flucs_work/runs/tools", "~/flucs_work/flucs/src"):
+        if os.path.expanduser(p) not in sys.path:
+            sys.path.insert(0, os.path.expanduser(p))
+
+
+def subcrit_series(run, cfg):
+    """
+    Decay / outcome series of a chain from its finished (SEG_OK) segments, at the zp_profiles (output.1d) times:
+      E_turb = E - E_line:  E from the energy diagnostic (output.0d, box average, interpolated to the 1d times;
+        both are time-based outputs with commensurate save times), E_line = energy of the mean-field line
+        k_x = k_z = 0 from zp_profiles line_y (all four fields, every k_y > 0 of the line):
+        E_line = sum_{k_y > 0} [k_y^2 (|Phi|^2 + |Psi|^2) + c |dBpar|^2 + |upar|^2]   (w = 2 times the 1/2).
+      dbx = max_y dBx(y), dBx = -d_y Psibar from line_y (reader mean_profiles, on the run's ny).
+    Returns dict t, E, E_line, E_turb, dbx, e_turb0 (= E_turb at the first record, t = 0 for kicks and
+    continuations), and (t0d, q) = Q/Q_MHD at the 0d times.
+    """
+    _imports()
+    from flucs.systems.zpinch_fourier.zpinch_readers import load_diag, mean_profiles
+    done = [x for x in seg_names(run) if os.path.exists(os.path.join(run, x, "SEG_OK"))]
+    if not done:
+        raise SystemExit(f"{run}: no finished segment")
+    t0, d0 = load_diag([os.path.join(run, x, "output.0d.nc") for x in done], "energy", ["E", "Q_over_QMHD"])
+    o = np.argsort(t0, kind="stable")
+    t0, e0, q = t0[o], d0["E"][o], d0["Q_over_QMHD"][o]
+    mp = mean_profiles([os.path.join(run, x, "output.1d.nc") for x in done], nx=cfg["nx"], ny=cfg["ny"])
+    o = np.argsort(mp["t"], kind="stable")
+    t1 = np.asarray(mp["t"])[o]
+    L = np.asarray(mp["line_y"])[o]                      # (nt, 4, nky), ky_line ascending, ky = 0 first
+    ky = np.asarray(mp["ky_line"], float)
+    c = 1.0 + 1.0 / cfg["kb"]
+    a2 = np.abs(L) ** 2
+    pos = ky > 0
+    e_line = (ky[pos] ** 2 * (a2[:, 0, pos] + a2[:, 1, pos]) + c * a2[:, 2, pos] + a2[:, 3, pos]).sum(axis=1)
+    e_at = np.interp(t1, t0, e0)
+    e_turb = e_at - e_line
+    dbx = np.asarray(mp["dBx_y"])[o].max(axis=1)
+    return dict(t=t1, E=e_at, E_line=e_line, E_turb=e_turb, dbx=dbx, e_turb0=float(e_turb[0]), t0d=t0, q=q)
+
+
+def log_trend(t, y):
+    """slope of ln y vs t (OLS) and its error sigma = OLS error x sqrt(2 tau_int(residuals)) (zpinch_runtools)."""
+    _imports()
+    import zpinch_runtools as zr
+    t, ly = np.asarray(t, float), np.log(np.maximum(np.asarray(y, float), 1e-300))
+    if len(t) < 5:
+        return np.nan, np.nan
+    A = np.vstack([t - t.mean(), np.ones_like(t)]).T
+    coef, *_ = np.linalg.lstsq(A, ly, rcond=None)
+    res = ly - A @ coef
+    se = np.sqrt(np.sum(res ** 2) / (len(t) - 2) / np.sum((t - t.mean()) ** 2))
+    return float(coef[0]), float(se * np.sqrt(2.0 * zr.integrated_autocorr_time(res)))
+
+
+def decay_verdict(sr, t_end=None):
+    """
+    ("decayed" | "decaying" | None, info dict) for the series sr (subcrit_series) up to t_end (default: last
+    record). Rules and thresholds: module constants DECAY_* / DECAYING_* / DBX_MAX (see their comment).
+    """
+    t, e, dbx = sr["t"], sr["E_turb"], sr["dbx"]
+    t_end = float(t[-1]) if t_end is None else float(t_end)
+    k = t <= t_end + 1e-9
+    t, e, dbx = t[k], e[k], dbx[k]
+    info = dict(t_end=t_end, e_turb0=sr["e_turb0"], e_turb_end=float(e[-1]))
+    if t_end >= DECAY_T_MIN - 1e-9:
+        w = t >= t_end - DECAY_WIN - 1e-9
+        slope = np.polyfit(t[w], np.log(np.maximum(e[w], 1e-300)), 1)[0] if w.sum() >= 2 else np.nan
+        info.update(decay_slope=float(slope), decay_dbx_max=float(dbx[w].max()),
+                    decay_ratio=float(e[-1] / sr["e_turb0"]))
+        if slope < 0 and e[-1] < DECAY_FRAC * sr["e_turb0"] and dbx[w].max() < DBX_MAX:
+            return "decayed", info
+    if t_end >= DECAYING_T_MIN - 1e-9:
+        w = t >= t_end - DECAYING_WIN - 1e-9
+        slope, sig = log_trend(t[w], e[w])
+        info.update(trend_slope=slope, trend_sigma=sig, trend_dbx_max=float(dbx[w].max()),
+                    trend_dbx_mean=float(dbx[w].mean()))
+        if slope < 0 and -slope > DECAYING_NSIG * sig and -slope >= DECAYING_MIN_RATE and dbx[w].max() < DBX_MAX:
+            info["rate"] = -slope
+            return "decaying", info
+    return None, info
+
+
+def check_decay(a):
+    """
+    after each segment (chain_run.sh, runs with "decay_check": true): exit 20 and write RUN/EARLY_STOP
+    ("tEEEE decayed t=..." or "tEEEE decaying t=... rate=...") if a decay rule holds; exit 0 otherwise.
+    Every check is appended to RUN/assess.log.
+    """
+    import datetime
+    import sys
+    run = os.path.abspath(a.run)
+    cfg = json.load(open(os.path.join(run, "point.json")))
+    sr = subcrit_series(run, cfg)
+    forced = cfg["run_id"] in [x for x in os.environ.get("CAMPAIGN_TEST_FORCE_DECAY", "").split(",") if x]
+    what, info = decay_verdict(sr)
+    if forced:
+        what = "decayed"
+    done = [x for x in seg_names(run) if os.path.exists(os.path.join(run, x, "SEG_OK"))]
+    msg = (f"t={info['t_end']:g} E_turb/E_turb(0) {info.get('decay_ratio', np.nan):.3e} "
+           f"slope200 {info.get('decay_slope', np.nan):.3e} max dBx {info.get('decay_dbx_max', np.nan):.3f}"
+           + (f" slope500 {info['trend_slope']:.3e} +- {info['trend_sigma']:.3e}" if "trend_slope" in info else ""))
+    with open(os.path.join(run, "assess.log"), "a") as fh:
+        fh.write(f"{datetime.datetime.now().isoformat(timespec='seconds')} check-decay {what or 'none'} {msg}"
+                 f"{' (TEST: forced)' if forced else ''}\n")
+    if what is None:
+        print(f"{cfg['run_id']}: no decay ({msg})")
+        return
+    reason = f"{done[-1]} {what} t={info['t_end']:g}" + (f" rate={info['rate']:.4e}" if "rate" in info and
+                                                          not forced else "") + (" (TEST: forced)" if forced else "")
+    with open(os.path.join(run, "EARLY_STOP.tmp"), "w") as fh:
+        fh.write(reason + "\n")
+    os.replace(os.path.join(run, "EARLY_STOP.tmp"), os.path.join(run, "EARLY_STOP"))
+    print(f"{cfg['run_id']}: {reason} ({msg})")
+    sys.exit(20)
+
+
+def outcome(run, cfg, verdict, t_s=None, extra=None):
+    """
+    the "outcome" entry of point.json at FINAL (runs with an "ic" entry only): verdict, t_decay (+ rate),
+    <Q/Q_MHD> +- error and <max_y dBx> +- error (zpinch_runtools.mean_and_error on the 0.1 grid), n =
+    round(<max_y dBx>), fraction of time with |max_y dBx - n| < STREAMER_TOL, statistics window ([t_s, t_end] for
+    saturated / cap; the last DECAYING_WIN for decayed / decaying), and trend500 = (slope, sigma) of ln E_turb and
+    mean / max of max_y dBx over the last DECAYING_WIN (used by line-advance for a "not saturated (cap)" member).
+    """
+    _imports()
+    import two_state as ts
+    import zpinch_runtools as zr
+    sr = subcrit_series(run, cfg)
+    t_end = float(sr["t"][-1])
+    out = dict(verdict=verdict, t_end=t_end, e_turb0=sr["e_turb0"], e_turb_end=float(sr["E_turb"][-1]))
+    if verdict in ("decayed", "decaying"):
+        es = open(os.path.join(run, "EARLY_STOP")).read() if os.path.exists(os.path.join(run, "EARLY_STOP")) else ""
+        tok = dict(x.split("=", 1) for x in es.split() if "=" in x)
+        out["t_decay"] = float(tok["t"]) if "t" in tok else t_end
+        if "rate" in tok:
+            out["rate"] = float(tok["rate"])
+        w0 = max(0.0, t_end - DECAYING_WIN)
+    else:
+        w0 = t_s if t_s is not None else max(cfg.get("subcrit", {}).get("t_stat_min", 0.0), t_end - DECAYING_WIN)
+    tg = np.arange(w0, t_end + 1e-9, ts.DT)
+    out["window"] = [float(w0), t_end]
+    if len(tg) > 20:
+        mq, eq, _, _ = zr.mean_and_error(np.interp(tg, sr["t0d"], sr["q"]))
+        dg = np.interp(tg, sr["t"], sr["dbx"])
+        md, ed, _, _ = zr.mean_and_error(dg)
+        n = int(round(md))
+        out.update(Q_over_QMHD=[mq, eq], dbx_max=[md, ed], n=n,
+                   frac_near_n=float(np.mean(np.abs(dg - n) < STREAMER_TOL)))
+    w = sr["t"] >= t_end - DECAYING_WIN - 1e-9
+    slope, sig = log_trend(sr["t"][w], sr["E_turb"][w])
+    out["trend500"] = dict(slope=slope, sigma=sig, dbx_mean=float(sr["dbx"][w].mean()),
+                           dbx_max=float(sr["dbx"][w].max()))
+    if extra:
+        out.update(extra)
+    return out
 
 
 def assess(a):
@@ -275,9 +577,17 @@ def assess(a):
     cfg = json.load(open(os.path.join(run, "point.json")))
     segs = seg_names(run)
     done = [x for x in segs if os.path.exists(os.path.join(run, x, "SEG_OK"))]
+    sub = cfg.get("subcrit")              # subcritical mode: its own constants (prod4: the module constants)
+    T_STAT, T_STAT_MAX, EXT = (sub["t_stat"], sub["t_stat_max"], sub["ext"]) if sub else \
+        (globals()["T_STAT"], globals()["T_STAT_MAX"], globals()["EXT"])
+    has_ic = "ic" in cfg
     if os.path.exists(os.path.join(run, "EARLY_STOP")):
-        return _verdict(a, run, cfg, "FINAL", None, f"{cfg['run_id']}: EARLY_STOP "
-                        f"({open(os.path.join(run, 'EARLY_STOP')).read().strip()}) -> FINAL")
+        es = open(os.path.join(run, "EARLY_STOP")).read().strip()
+        if not has_ic:
+            return _verdict(a, run, cfg, "FINAL", None, f"{cfg['run_id']}: EARLY_STOP ({es}) -> FINAL")
+        verdict = "decayed" if " decayed " in f" {es} " else "decaying" if " decaying " in f" {es} " else "runaway"
+        return _verdict(a, run, cfg, "FINAL", None, f"{cfg['run_id']}: EARLY_STOP ({es}) -> FINAL (outcome {verdict})",
+                        outcome(run, cfg, verdict))
     if len(done) < len(segs):
         print(f"{cfg['run_id']}: {len(done)}/{len(segs)} segments done -> resubmit (not finished)")
         if getattr(a, "apply", False):
@@ -288,13 +598,29 @@ def assess(a):
     t, q = t[o], d["Q_over_QMHD"][o]
     t_sat = t_saturation(t, q)
     t_end = float(t[-1])
+    t_min = sub["t_stat_min"] if sub else 0.0
+    if sub:                                # a decay trend is never extended: FINAL with outcome decayed / decaying
+        what, dinfo = decay_verdict(subcrit_series(run, cfg))
+        if what:
+            reason = f"{done[-1]} {what} t={dinfo['t_end']:g}" + (f" rate={dinfo['rate']:.4e}" if "rate" in dinfo
+                                                                   else "")
+            if getattr(a, "apply", False):
+                with open(os.path.join(run, "EARLY_STOP.tmp"), "w") as fh:
+                    fh.write(reason + " (assess)\n")
+                os.replace(os.path.join(run, "EARLY_STOP.tmp"), os.path.join(run, "EARLY_STOP"))
+            return _verdict(a, run, cfg, "FINAL", None, f"{cfg['run_id']}: {reason} -> FINAL (outcome {what})",
+                            outcome(run, cfg, what) if has_ic and getattr(a, "apply", False) else None)
+    t_cap_unsat = t_min + T_STAT_MAX if sub else T_STAT_MAX
     if not np.isfinite(t_sat):
-        if t_end >= T_STAT_MAX - 1e-6:
-            return _verdict(a, run, cfg, "FINAL", None, f"{cfg['run_id']}: not saturated by t = {t_end:.0f}; FINAL (cap)")
-        new_end = float(np.ceil(min(t_end + EXT, T_STAT_MAX) / cfg["seg"] - 1e-9) * cfg["seg"])
+        if t_end >= t_cap_unsat - 1e-6:
+            return _verdict(a, run, cfg, "FINAL", None, f"{cfg['run_id']}: not saturated by t = {t_end:.0f}; FINAL (cap)",
+                            outcome(run, cfg, "not saturated (cap)") if has_ic else None)
+        new_end = float(np.ceil(min(t_end + EXT, t_cap_unsat) / cfg["seg"] - 1e-9) * cfg["seg"])
         return _verdict(a, run, cfg, "EXTEND", new_end, f"{cfg['run_id']}: not saturated by t = {t_end:.0f}; "
                         f"EXTEND to {new_end:g}")
     t_s = float(np.ceil((t_sat + T0_OFFSET) / 10.0) * 10.0)
+    if sub:
+        t_s = max(t_s, t_min)              # a kick's / continuation's initial transient is never statistics
     tg = np.arange(t_s, t_end + 1e-9, ts.DT)
     qg = np.interp(tg, t, q)
     reasons = []
@@ -320,11 +646,14 @@ def assess(a):
         new_end = float(np.ceil(min(target, cap) / cfg["seg"] - 1e-9) * cfg["seg"])
         return _verdict(a, run, cfg, "EXTEND", new_end, f"{cfg['run_id']}: t_sat {t_sat:.1f}, stats from {t_s:g} to "
                         f"{t_end:.0f}; {info}; EXTEND to {new_end:g} ({'; '.join(reasons)})")
+    oc = outcome(run, cfg, "not saturated (cap)" if reasons else "saturated", t_s,
+                 dict(open_reasons=reasons, t_sat=t_sat)) if has_ic else None
     return _verdict(a, run, cfg, "FINAL", None, f"{cfg['run_id']}: t_sat {t_sat:.1f}, stats from {t_s:g} to {t_end:.0f}; "
-                    f"{info}; FINAL" + (f" (cap t_s + {T_STAT_MAX:g} reached; open: {'; '.join(reasons)})" if reasons else ""))
+                    f"{info}; FINAL" + (f" (cap t_s + {T_STAT_MAX:g} reached; open: {'; '.join(reasons)})" if reasons else "")
+                    + (f" (outcome {oc['verdict']})" if oc else ""), oc)
 
 
-def _verdict(a, run, cfg, what, new_end, msg):
+def _verdict(a, run, cfg, what, new_end, msg, oc=None):
     """print the verdict; with --apply (used by chain_run.sh on the node): EXTEND -> add the segments up to new_end
     and exit 10; FINAL -> write RUN/FINAL and exit 0. Every verdict is appended to RUN/assess.log."""
     import datetime
@@ -343,9 +672,227 @@ def _verdict(a, run, cfg, what, new_end, msg):
             sys.exit(10)
         msg += " -- no segment added (target not beyond the last segment): FINAL"
         print(msg)
+    if oc is not None:
+        write_point(run, dict(cfg, outcome=oc))
     with open(os.path.join(run, "FINAL.tmp"), "w") as fh:
         fh.write(msg + "\n")
     os.replace(os.path.join(run, "FINAL.tmp"), os.path.join(run, "FINAL"))
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# continuation lines (subcritical campaign)
+# ---------------------------------------------------------------------------------------------------------------
+def kb_label(kb):
+    """scan-grid index m of kappa_beta = (0.05/sqrt 2) 2^(m/2) as a run-id label: 08, 07.5, 07.25 (bisection)."""
+    m = 2.0 * np.log2(kb * np.sqrt(2.0) / 0.05)
+    mr = round(m * 100) / 100
+    return f"{int(round(mr)):02d}" if abs(mr - round(mr)) < 1e-9 else f"{mr:05.2f}".rstrip("0")
+
+
+def line_path(root, line):
+    return os.path.join(os.path.abspath(root), "lines", f"{line}.json")
+
+
+class _LineLock:
+    """mkdir lock (atomic on NFS) around a read-modify-write of ROOT/lines/LINE.json."""
+    def __init__(self, root, line):
+        self.d = line_path(root, line)[:-5] + ".lock"
+
+    def __enter__(self):
+        import time
+        for _ in range(600):
+            try:
+                os.mkdir(self.d)
+                return self
+            except FileExistsError:
+                time.sleep(1)
+        raise SystemExit(f"lock {self.d} held for 10 min: remove it if no line-advance is running")
+
+    def __exit__(self, *exc):
+        os.rmdir(self.d)
+
+
+def _write_line(root, L):
+    p = line_path(root, L["line"])
+    with open(p + ".tmp", "w") as fh:
+        json.dump(L, fh, indent=1)
+    os.replace(p + ".tmp", p)
+
+
+def _line_make_point(root, L, kb, donor_run, role):
+    """make + enqueue (rank 0) one line member; returns its run_id."""
+    o = L["make"]
+    rid = f"{L['line']}-B{kb_label(kb)}-{o['tier']}"
+    ns = argparse.Namespace(run=os.path.join(root, rid), point=None, kP=L["kP"], kb=kb, tier=o["tier"], run_id=rid,
+                            grid=o["grid"], nu_perp=o["nu_perp"], nu_z=o["nu_z"], seg=o["seg"], cadence=o["cadence"],
+                            t_end=o["t_end"], auto_extend=True, ic="continuation", donor=donor_run, scale=None,
+                            mode="subcrit", t_stat_min=o["t_stat_min"], line=L["line"], enqueue=True, rank=0)
+    make(ns)
+    L["history"].append(dict(run_id=rid, kb=kb, role=role, donor=os.path.basename(donor_run), verdict=None))
+    return rid
+
+
+def line_make(a):
+    """ROOT/lines/LINE.json (ordered kappa_beta list, status per point) + the first point's chain and todo entry."""
+    import datetime
+    root = os.path.abspath(a.run)
+    if os.path.exists(line_path(root, a.line)):
+        raise SystemExit(f"{line_path(root, a.line)} exists")
+    if not a.donor or not a.kb_list or a.kP is None:
+        raise SystemExit("line-make ROOT LINE --kP X --donor RUN --kb-list kb1,kb2,...")
+    donor = os.path.abspath(a.donor)
+    dp = json.load(open(os.path.join(donor, "point.json")))
+    if abs(dp["kP"] - a.kP) > 1e-9:
+        raise SystemExit(f"donor kP {dp['kP']} != line kP {a.kP}")
+    kbs = [float(x) for x in a.kb_list.split(",")]
+    os.makedirs(os.path.join(root, "lines"), exist_ok=True)
+    L = dict(line=a.line, kP=a.kP, created=datetime.datetime.now().isoformat(timespec="seconds"),
+             donor=dict(run=donor, run_id=dp["run_id"], kb=dp["kb"]),
+             make=dict(tier=a.tier, grid=a.grid, nu_perp=a.nu_perp, nu_z=a.nu_z, seg=a.seg, cadence=a.cadence,
+                       t_end=a.t_end, t_stat_min=a.t_stat_min),
+             points=[dict(kb=kb, label=kb_label(kb), run_id=None, status="pending") for kb in kbs],
+             phase="scan", last_saturated=dict(run=donor, run_id=dp["run_id"], kb=dp["kb"]),
+             bisect=dict(depth=a.bisect_depth, level=0, bracket=None, edge=None), status="active", history=[])
+    with _LineLock(root, a.line):
+        rid = _line_make_point(root, L, kbs[0], donor, "scan")
+        L["points"][0].update(run_id=rid, status="queued")
+        L["current"] = rid
+        _write_line(root, L)
+    print(f"{line_path(root, a.line)}: {len(kbs)} points kb {kbs}; first {rid} queued")
+
+
+def _cap_may_advance(oc):
+    """a "not saturated (cap)" member may advance only if E_turb has no significant negative trend over the last
+    DECAYING_WIN and <max_y dBx> >= DBX_MAX there (Will 2026-12-06). Tiny-grid tests only: CAMPAIGN_TEST_LINE_CAP_OK=1
+    lets every cap member advance (short test runs rarely meet the error criterion)."""
+    if os.environ.get("CAMPAIGN_TEST_LINE_CAP_OK") == "1":
+        return True
+    tr = oc.get("trend500", {})
+    s, sg = tr.get("slope", np.nan), tr.get("sigma", np.nan)
+    neg = np.isfinite(s) and s < 0 and -s > DECAYING_NSIG * sg
+    return (not neg) and tr.get("dbx_mean", 0.0) >= DBX_MAX
+
+
+def line_advance(a):
+    """
+    called by the lane worker after a line member's FINAL (idempotent: does nothing unless the current member
+    has FINAL and has not been processed). Scan phase: saturated (or "not saturated (cap)" that may advance) ->
+    next kappa_beta from this run's final state; decayed / decaying -> edge between the last saturated point and
+    this one, then BISECT_DEPTH levels at the geometric mean of the bracket, each from the last saturated state;
+    then the line is "done". Cap that may not advance, runaway or a missing outcome -> "paused: needs Will".
+    """
+    root = os.path.abspath(a.run)
+    with _LineLock(root, a.line):
+        L = json.load(open(line_path(root, a.line)))
+        if L["status"] != "active":
+            print(f"line {a.line}: status '{L['status']}': nothing to do")
+            return
+        rid = L["current"]
+        run = os.path.join(root, rid)
+        if not os.path.exists(os.path.join(run, "FINAL")):
+            print(f"line {a.line}: current member {rid} not FINAL: nothing to do")
+            return
+        oc = json.load(open(os.path.join(run, "point.json"))).get("outcome")
+        v = oc["verdict"] if oc else "missing outcome"
+        h = next(x for x in L["history"] if x["run_id"] == rid)
+        h["verdict"] = v
+        kb = h["kb"]
+        sat = v == "saturated" or (v == "not saturated (cap)" and _cap_may_advance(oc))
+        dec = v in ("decayed", "decaying")
+        if v == "not saturated (cap)":
+            h["cap_may_advance"] = bool(sat)
+        if L["phase"] == "scan":
+            p = next(x for x in L["points"] if x["run_id"] == rid)
+            p["status"] = v
+            if sat:
+                L["last_saturated"] = dict(run=run, run_id=rid, kb=kb)
+                nxt = next((x for x in L["points"] if x["status"] == "pending"), None)
+                if nxt is None:
+                    L["status"] = "done"
+                    L["bisect"]["edge"] = "no decayed point in the list"
+                else:
+                    nid = _line_make_point(root, L, nxt["kb"], run, "scan")
+                    nxt.update(run_id=nid, status="queued")
+                    L["current"] = nid
+            elif dec:
+                for x in L["points"]:
+                    if x["status"] == "pending":
+                        x["status"] = "skipped (beyond the edge)"
+                L["phase"] = "bisect"
+                L["bisect"]["bracket"] = [L["last_saturated"]["kb"], kb]
+                L["bisect"]["bracket_runs"] = [L["last_saturated"]["run_id"], rid]
+            else:
+                L["status"] = "paused: needs Will"
+        else:
+            b = L["bisect"]
+            b["level"] += 1
+            if sat:
+                L["last_saturated"] = dict(run=run, run_id=rid, kb=kb)
+                b["bracket"], b["bracket_runs"] = [kb, b["bracket"][1]], [rid, b["bracket_runs"][1]]
+            elif dec:
+                b["bracket"], b["bracket_runs"] = [b["bracket"][0], kb], [b["bracket_runs"][0], rid]
+            else:
+                L["status"] = "paused: needs Will"
+        if L["status"] == "active" and L["phase"] == "bisect":     # the edge was just found, or a bisection ended
+            b = L["bisect"]
+            if b["level"] >= b["depth"]:
+                L["status"] = "done"
+                b["edge"] = f"kappa_beta in ({b['bracket'][1]:.6g}, {b['bracket'][0]:.6g}) " \
+                            f"[{b['bracket_runs'][1]} decayed/decaying, {b['bracket_runs'][0]} saturated]"
+            else:
+                kb_mid = float(np.sqrt(b["bracket"][0] * b["bracket"][1]))
+                nid = _line_make_point(root, L, kb_mid, L["last_saturated"]["run"], f"bisect {b['level'] + 1}")
+                L["current"] = nid
+        _write_line(root, L)
+    print(f"line {a.line}: {rid} -> {v}; status {L['status']}, phase {L['phase']}"
+          + (f", next {L['current']}" if L["status"] == "active" else "")
+          + (f"; edge {L['bisect']['edge']}" if L["bisect"].get("edge") else ""))
+
+
+def e_ref(a):
+    """time-averaged total energy E (and E_turb) of a finished chain over its statistics window (assess rule)."""
+    _imports()
+    import two_state as ts
+    import zpinch_runtools as zr
+    from f_analyse import t_saturation
+    run = os.path.abspath(a.run)
+    cfg = json.load(open(os.path.join(run, "point.json")))
+    sr = subcrit_series(run, cfg)
+    t_sat = t_saturation(sr["t0d"], sr["q"])
+    t_s = float(np.ceil((t_sat + T0_OFFSET) / 10.0) * 10.0)
+    t_end = float(sr["t"][-1])
+    tg = np.arange(t_s, t_end + 1e-9, ts.DT)
+    _imports()
+    from flucs.systems.zpinch_fourier.zpinch_readers import load_diag
+    done = [x for x in seg_names(run) if os.path.exists(os.path.join(run, x, "SEG_OK"))]
+    t0, d0 = load_diag([os.path.join(run, x, "output.0d.nc") for x in done], "energy", ["E"])
+    o = np.argsort(t0, kind="stable")
+    mE, eE, _, _ = zr.mean_and_error(np.interp(tg, t0[o], d0["E"][o]))
+    mT, eT, _, _ = zr.mean_and_error(np.interp(tg, sr["t"], sr["E_turb"]))
+    print(f"{cfg['run_id']}: stats {t_s:g}..{t_end:g}: <E> = {mE:.4f} +- {eE:.4f}, <E_turb> = {mT:.4f} +- {eT:.4f}, "
+          f"<E_line> = {mE - mT:.4f}")
+    return mE
+
+
+def workers(a, root=None, stamp=None):
+    """fresh worker folders ROOT/workers/W<stamp>-<k>-<gpu>/ (run.sh = lane_worker.sh, lane.cfg); prints the
+    queue.sh commands. --camp PATH writes CAMP=PATH into lane.cfg (the campaign.py the worker and its chains use;
+    default in lane_worker.sh / chain_run.sh: ~/flucs_work/runs/stage4a/campaign.py)."""
+    import time
+    root = os.path.abspath(root or a.run)
+    stamp = stamp or time.strftime("%m%d%H%M")
+    cmds = []
+    for spec in a.workers.split(","):
+        g, n = spec.split(":")
+        for _ in range(int(n)):
+            w = os.path.join(root, "workers", f"W{stamp}-{len(cmds):02d}-{g}")
+            os.makedirs(w)
+            shutil.copy(LANE, os.path.join(w, "run.sh"))
+            with open(os.path.join(w, "lane.cfg"), "w") as fh:
+                fh.write(f'ROOT="{root}"\nCLASSES="{CLASSES[g]}"\nGPU="{g}"\n'
+                         + (f'CAMP="{os.path.abspath(a.camp)}"\n' if getattr(a, "camp", None) else ""))
+            cmds.append(f"~/flucs_work/queue.sh submit --gpu {g} {w}")
+    return cmds
 
 
 def steps_per_rva(n0sq):
@@ -517,17 +1064,7 @@ def lanes(a):
         if j["run_id"] not in known:
             with open(os.path.join(q, "todo", j["tier"], f"{rank:02d}_{j['run_id']}"), "w") as fh:
                 fh.write(j["run_id"] + "\n")
-    stamp = time.strftime("%m%d%H%M")
-    cmds = []
-    for spec in a.workers.split(","):
-        g, n = spec.split(":")
-        for _ in range(int(n)):
-            w = os.path.join(root, "workers", f"W{stamp}-{len(cmds):02d}-{g}")
-            os.makedirs(w)
-            shutil.copy(LANE, os.path.join(w, "run.sh"))
-            with open(os.path.join(w, "lane.cfg"), "w") as fh:
-                fh.write(f'ROOT="{root}"\nCLASSES="{CLASSES[g]}"\nGPU="{g}"\n')
-            cmds.append(f"~/flucs_work/queue.sh submit --gpu {g} {w}")
+    cmds = workers(a, root, time.strftime("%m%d%H%M"))
     print(f"{root}: {len(jobs)} runs queued ({sum(j['tier'] == 'T2' for j in jobs)} T2, "
           f"{sum(j['tier'] == 'T1' for j in jobs)} T1); {len(cmds)} worker folders:")
     print("\n".join(cmds))
@@ -535,8 +1072,10 @@ def lanes(a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=["points", "plan", "make", "extend", "assess", "lanes"])
-    ap.add_argument("run", nargs="?")
+    ap.add_argument("what", choices=["points", "plan", "make", "extend", "assess", "lanes", "check-decay",
+                                     "line-make", "line-advance", "e-ref", "workers"])
+    ap.add_argument("run", nargs="?", help="RUN folder, or ROOT for lanes / workers / line-make / line-advance")
+    ap.add_argument("line", nargs="?", default=None, help="line-make / line-advance: line name, e.g. L04")
     ap.add_argument("--speed", default=os.path.join(HERE, "speed.txt"))
     ap.add_argument("--point", default=None)
     ap.add_argument("--kP", type=float)
@@ -553,9 +1092,31 @@ def main():
     ap.add_argument("--auto-extend", action="store_true", help="make: chain applies the extension rule itself")
     ap.add_argument("--only", default="", help="lanes: comma list of run_id prefixes")
     ap.add_argument("--workers", default="h200:5,a100:3,rtx:3", help="lanes: worker folders per GPU type")
+    # subcritical campaign options (make / line-make / workers)
+    ap.add_argument("--ic", default=None, choices=["kick", "kick+streamer", "continuation", "scaled"])
+    ap.add_argument("--kick-energy", type=float, default=None, help="kick box energy E (E_ref: campaign.py e-ref RUN)")
+    ap.add_argument("--kick-seed", type=int, default=SEED)
+    ap.add_argument("--kick-kperp-max", type=float, default=KICK["kperp_max"])
+    ap.add_argument("--kick-kz-max", type=float, default=KICK["kz_max"])
+    ap.add_argument("--kick-partition", default=None, help="four fractions uperp,bperp,dbpar,upar")
+    ap.add_argument("--streamer", default=None, help=f"A,R for --ic kick+streamer (default {STREAMER_A},{STREAMER_R})")
+    ap.add_argument("--donor", default=None, help="donor RUN folder (its final validated state is copied)")
+    ap.add_argument("--scale", default=None, help="s_Phi,s_Psi,s_dBpar,s_upar ([restart] scale_fields)")
+    ap.add_argument("--mode", default="prod", choices=["prod", "subcrit"])
+    ap.add_argument("--t-stat-min", type=float, default=None, help="subcrit: earliest statistics start")
+    ap.add_argument("--enqueue", action="store_true", help="make: todo entry in the parent folder's queue")
+    ap.add_argument("--rank", type=int, default=10, help="make --enqueue: NN of the todo entry (claim order)")
+    ap.add_argument("--kb-list", default=None, help="line-make: comma list of kappa_beta, in line order")
+    ap.add_argument("--bisect-depth", type=int, default=BISECT_DEPTH)
+    ap.add_argument("--camp", default=None, help="workers: campaign.py for the workers and their chains")
     a = ap.parse_args()
-    if a.what in ("make", "extend", "assess", "plan", "lanes"):
-        {"make": make, "extend": extend, "assess": assess, "plan": plan, "lanes": lanes}[a.what](a)
+    if a.what in ("make", "extend", "assess", "plan", "lanes", "check-decay", "line-make", "line-advance", "e-ref"):
+        {"make": make, "extend": extend, "assess": assess, "plan": plan, "lanes": lanes, "check-decay": check_decay,
+         "line-make": line_make, "line-advance": line_advance, "e-ref": e_ref}[a.what](a)
+        return
+    if a.what == "workers":
+        cmds = workers(a)
+        print(f"{len(cmds)} worker folders:\n" + "\n".join(cmds))
         return
     rows = points()
     ns = sum(r["regime"] == "supercritical" for r in rows)

@@ -938,6 +938,13 @@ class ZPEnvelopesDiag(_ZPWindowed):
         self.Mx, self.Mz = Mx, Mz = min(Mx, g.Kx), min(Mz, g.Kz)
         if Mx < 0 or Mz < 0 or (Mx == 0 and Mz == 0):
             raise ValueError("zp_envelopes: empty family set (kx_max = kz_max = 0)")
+        # guard: the solved set must be symmetric in x and z (-m solved for every solved +m; true for the odd
+        # unpadded sizes used so far), otherwise a family at the edge could lack its conjugate partner
+        for lab, m in (("x", g.mx_np), ("z", g.mz_np)):
+            ms = set(np.unique(m).tolist())
+            if ms != {-v for v in ms}:
+                raise ValueError(f"zp_envelopes: solved set not symmetric in {lab} (m_{lab} range "
+                                 f"{min(ms)}..{max(ms)}); families need both +m and -m")
 
         # families (dense slots) and gather indices into the padded half grid (nz, nx, hy)
         mzs, mxs = np.meshgrid(np.arange(-Mz, Mz + 1), np.arange(0, Mx + 1), indexing="ij")
