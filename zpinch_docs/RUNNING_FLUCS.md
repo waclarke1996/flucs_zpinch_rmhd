@@ -187,14 +187,21 @@ $PY $C workers ROOT --workers h200:2,a100:1 [--camp PATH]    # worker folders; p
   validates a donor start without the grid check (T2 donor -> T1: FLUCS copies the common modes, ~0.4 % of E lost).
 - point.json `ic` = {type, kick options, donor {run_id, run, state_src, t_state, final, parameters}, scale_fields};
   `mode` "subcrit", `decay_check` true, `subcrit` = {t_init 1500, t_stat 1000, t_stat_max 4000, ext 500, t_stat_min
-  500 (kicks) / 300 (continuation)}; `line` for line members. After FINAL: `outcome` = {verdict saturated | decayed |
-  decaying | not saturated (cap) | runaway, t_end, t_decay (+ rate), window, Q_over_QMHD [mean, err], dbx_max [mean,
-  err] (max_y dBx), n = round(<max_y dBx>), frac_near_n (|max_y dBx - n| < 0.25), trend500, e_turb0, e_turb_end}.
+  500 (kicks) / 300 (continuation)}; `e_ref` = {value 238.4293, error, run P04B09-T2-k8, window [120, 1700], e_turb,
+  definition} (campaign.E_REF: <E> over the reference run's statistics window; kicks also record ic.kick.energy_over_e_ref);
+  `line` for line members. After FINAL: `outcome` = {verdict saturated | decayed | decaying | not saturated (cap) |
+  runaway, t_end, t_decay (+ rate), window, Q_over_QMHD [mean, err], dbx_max [mean, err] (max_y dBx), n =
+  round(<max_y dBx>), frac_near_n (|max_y dBx - n| < 0.25), trend500, e_turb0, t_ref, e_turb_ref, e_turb_end}.
 - E_turb = E (energy diagnostic, output.0d) - E_line (k_x = k_z = 0 line from zp_profiles line_y, output.1d);
   max_y dBx from line_y (mean_profiles). Decay checks after every segment (chain_run.sh -> `campaign.py check-decay`):
-  * decayed: t >= 300; over the last 200: slope of ln E_turb < 0, E_turb(t) < 1e-3 E_turb(0), max_y dBx < 0.5 throughout;
-  * decaying: t >= 500; over the last 500: slope of ln E_turb < 0 at > 3 sigma (OLS x sqrt(2 tau_int)) and max_y dBx
-    < 0.5 throughout (optional DECAYING_MIN_RATE, default off).
+  reference energy E_turb(T_REF = 50) (after the fast initial adjustment; an E_ref kick loses ~96 % of E to
+  hyperdissipation within 5 R/vA: runs/review/subcrit_kick_budget.txt);
+  * decayed: t >= 300; over the last 200: slope of ln E_turb < 0, E_turb(t) < 1e-3 E_turb(50), max_y dBx < 0.5 throughout;
+  * decaying: t >= 500; over [max(t - 500, 50), t]: slope of ln E_turb < 0 at > 3 sigma, rate -slope >= ln 2 / 500
+    (DECAYING_MIN_RATE) and max_y dBx < 0.5 throughout; sigma = moving-block bootstrap of the OLS residuals (blocks
+    50 R/vA, 2000 resamples, fixed seed). Calibration (subcrit_t3_rules.py): sigma_boot is 13-32 % low on synthetic
+    white / AR(1) noise (few blocks per window), so the 3 sigma test alone is not conservative; the minimum rate is
+    what excludes the saturated prod4 runs (subcrit_realdata_decaying.txt: 0 false "decaying").
   Either -> EARLY_STOP "tEEEE decayed|decaying t=... [rate=...]" -> assess: FINAL with that outcome. assess (subcrit)
   never extends a run with a decay trend, and starts statistics at max(t_sat + 50, t_stat_min).
 - Lines: ROOT/lines/LINE.json (points, history, phase scan|bisect, bracket, edge, status). The lane worker calls
@@ -205,5 +212,6 @@ $PY $C workers ROOT --workers h200:2,a100:1 [--camp PATH]    # worker folders; p
   (scan index m), kicks K-P04B05-E1-T1 / -E03-, streamer KS-P04B05-T1, scaled S-...; queue entries rank 00 (lines) / 10.
 - Copies: the chains call CAMPAIGN_PY (lane.cfg CAMP) or runs/stage4a/campaign.py. Sync runs/stage4a/{campaign.py,
   chain_run.sh,lane_worker.sh} FROM the tracked copies before production; sync.sh copies the other way (it would revert).
-- Tests: runs/review/subcrit_t{1..4}_*.py, subcrit_t3_rules.py, subcrit_realdata_decaying.py, subcrit_truncation.py
-  (copies in zpinch_tools/subcrit/); outputs in runs/subcrit_test/, runs/subcrit_speed/.
+- Tests: runs/review/subcrit_t{1..5}_*.py, subcrit_t3_rules.py, subcrit_realdata_decaying.py, subcrit_truncation.py,
+  subcrit_kick_budget.py (copies in zpinch_tools/subcrit/); outputs in runs/subcrit_test/, runs/subcrit_speed*/,
+  full suite (one job, commit hash in every result) in runs/subcrit_suite_<hash>/.

@@ -2,7 +2,8 @@
 """
 Subcritical tooling: the "decaying" rule (campaign.decay_verdict) applied to SATURATED prod4 runs (read-only), at
 t_end = 500, 600, ... (as check-decay would after each segment). Prints, per run: tau_int of ln E_turb, <max_y dBx>,
-and per check the verdict (. none, d decaying, D decayed) with slope/sigma, then the fitted rate and the ratio of the
+and per check the verdict (. none, d decaying, D decayed; s = slope < -3 sigma but rate < DECAYING_MIN_RATE) with
+slope/sigma (current campaign.py: block-bootstrap sigma, fit from T_REF), then the fitted rate and the ratio of the
 window's last-100 to first-100 mean of E_turb for each flagged check (every 200).
 Copy: flucs/zpinch_tools/subcrit/.  Usage: python subcrit_realdata_decaying.py RUN_ID ... > subcrit_realdata_decaying.txt
 """
@@ -11,6 +12,7 @@ spec = importlib.util.spec_from_file_location("campaign", os.path.expanduser("~/
 C = importlib.util.module_from_spec(spec); spec.loader.exec_module(C)
 C._imports()
 import zpinch_runtools as zr
+print(f"campaign.py: DECAYING_MIN_RATE {C.DECAYING_MIN_RATE:.4e}, BOOT_BLOCK {C.BOOT_BLOCK:g}, T_REF {C.T_REF:g}")
 for r in sys.argv[1:]:
     run = os.path.expanduser(f"~/flucs_work/runs/prod4/{r}")
     cfg = json.load(open(run + "/point.json"))
@@ -20,7 +22,8 @@ for r in sys.argv[1:]:
     out = []
     for te in range(500, int(s["t"][-1]) + 1, 100):
         v, info = C.decay_verdict(s, te)
-        out.append(f"{te}:{'D' if v=='decayed' else 'd' if v else '.'}{info.get('trend_slope',0)/max(info.get('trend_sigma',1e-30),1e-30):+.1f}")
+        z = info.get('trend_slope', 0) / max(info.get('trend_sigma', 1e-30), 1e-30)
+        out.append(f"{te}:{'D' if v=='decayed' else 'd' if v else 's' if z < -C.DECAYING_NSIG else '.'}{z:+.1f}")
     print(f"{r}: tau_int(ln E_turb) {tau:.1f} R/vA, <dbx> {s['dbx'][w].mean():.2f}, frac dbx<0.5 {np.mean(s['dbx'][w]<0.5):.2f}")
     print("   " + " ".join(out))
 for r in sys.argv[1:]:

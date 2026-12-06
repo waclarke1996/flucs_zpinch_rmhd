@@ -4,7 +4,7 @@ Subcritical tooling, test 4 (GPU): a continuation line advanced automatically by
   setup WORKDIR: donor chain D0 (kP 2.26, kb 0.283, kick E = 1, 3 x 10 R/vA) run first by run.sh; then
     line-make R T4 --kb-list 0.2, 0.1414, 0.1 (B05, B04, B03; all interchange-unstable at kP 2.26) and one worker
     folder (rtx, CAMP = branch campaign.py). Test environment (run.sh): CAMPAIGN_TEST_DECAY (subcrit t_init 20,
-    t_stat 10, t_stat_max 20, ext 10, t_stat_min 5; natural decay rules off), CAMPAIGN_TEST_RULE (T0_OFFSET 2),
+    t_stat 10, t_stat_max 20, ext 10, t_stat_min 5, T_REF 5; natural decay rules off), CAMPAIGN_TEST_RULE (T0_OFFSET 2),
     CAMPAIGN_TEST_FORCE_DECAY = T4-B03-T1, T4-B03.5-T1 (forced "decayed"), CAMPAIGN_TEST_LINE_CAP_OK = 1.
   Expected: B05 -> B04 -> B03 (decayed: edge) -> bisection 1 at m = 3.5 from B04 (decayed) -> bisection 2 at
     m = 3.75 from B04 (the last saturated state) -> line done; 5 runs done, none failed.
@@ -77,7 +77,8 @@ def check(work):
         inp = open(os.path.join(run, "t0010", "input.toml")).read()
         ok_inp = 'restart_from = "../donor_state.nc"' in inp and "reset_time = true" in inp
         t0, _ = sc.diag_first(os.path.join(run, "t0010"), ["E"])
-        keys = {"verdict", "window", "trend500", "e_turb0", "t_end"}
+        keys = {"verdict", "window", "trend500", "e_turb0", "e_turb_ref", "t_ref", "t_end"}
+        ok_ic = ok_ic and p.get("e_ref", {}).get("value") == 238.4293 and "definition" in p.get("e_ref", {})
         R.check(f"{x['run_id']}: provenance, donor copy, first input, t0 = 0, outcome",
                 ok_ic and same is not False and ok_inp and t0 == 0.0 and keys <= set(oc) and
                 oc.get("verdict") == x["verdict"],

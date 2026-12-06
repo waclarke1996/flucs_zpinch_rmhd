@@ -105,31 +105,51 @@ SUBCRIT = dict(t_init=1500.0, t_stat=1000.0, t_stat_max=4000.0, ext=500.0)
 T_STAT_MIN = {"kick": 500.0, "kick+streamer": 500.0, "continuation": 300.0, "scaled": 300.0}
 KICK = dict(kperp_max=3.0, kz_max=2.0, partition=[0.25, 0.25, 0.25, 0.25])
 STREAMER_A, STREAMER_R = 1.2, 9.0                    # streamer-seeded kick defaults (--streamer A,R)
+# Reference energy of both decay rules (Will 2026-12-06): E_turb at t = T_REF after the start (after the fast initial
+#   adjustment: an E_ref kick loses ~96 % of its energy to hyperdissipation within 5 R/vA, runs/review/
+#   subcrit_kick_budget.txt), not E_turb(t = 0). Times are counted from the run's start (kicks; continuations with
+#   reset_time = true).
+T_REF = 50.0
 # "decayed" (§0): t_end >= DECAY_T_MIN; over [t_end - DECAY_WIN, t_end]: log-linear slope of E_turb < 0,
-#   E_turb(t_end) < DECAY_FRAC x E_turb(t = 0) and max_y dBx < DBX_MAX at every record.
+#   E_turb(t_end) < DECAY_FRAC x E_turb(T_REF) and max_y dBx < DBX_MAX at every record.
 DECAY_T_MIN, DECAY_WIN, DECAY_FRAC = 300.0, 200.0, 1e-3
-# "decaying" (Will 2026-12-06): t_end >= DECAYING_T_MIN; over [t_end - DECAYING_WIN, t_end]: slope of ln E_turb < 0
-#   at more than DECAYING_NSIG sigma (sigma = OLS error x sqrt(2 tau_int) of the residuals) and max_y dBx < DBX_MAX
-#   at every record. The same trend test (no significant negative trend) decides whether a "not saturated (cap)"
-#   line member may advance (together with <max_y dBx> >= DBX_MAX over that window).
+# "decaying" (Will 2026-12-06): t_end >= DECAYING_T_MIN; over [max(t_end - DECAYING_WIN, T_REF), t_end] (the fit never
+#   includes the initial adjustment before T_REF): slope of ln E_turb < 0 at more than DECAYING_NSIG sigma, fitted
+#   rate -slope >= DECAYING_MIN_RATE, and max_y dBx < DBX_MAX at every record. sigma: moving-block bootstrap of the
+#   OLS residuals (blocks of BOOT_BLOCK R/vA, BOOT_N resamples, fixed seed BOOT_SEED: deterministic); the earlier
+#   white-noise formula x sqrt(2 tau_int) underestimated sigma for correlated noise (7/400 false 3 sigma on AR(1)).
+#   The same significance test (no significant negative trend; no minimum rate) decides whether a "not saturated
+#   (cap)" line member may advance (together with <max_y dBx> >= DBX_MAX over that window).
 DECAYING_T_MIN, DECAYING_WIN, DECAYING_NSIG = 500.0, 500.0, 3.0
-# optional extra condition for "decaying" (default 0 = off, i.e. the rule exactly as decided): fitted rate
-#   -slope >= DECAYING_MIN_RATE. Saturated interchange-only prod4 runs (no streamer, smooth E_turb) show 3-40 sigma
-#   "trends" of 4e-6..7e-4 per R/vA over 500-windows (runs/review/subcrit_realdata_decaying.txt); ln 2 / 500 = 1.4e-3
-#   (at least a halving per window) would exclude all of them.
-DECAYING_MIN_RATE = 0.0
+# DECAYING_MIN_RATE = ln 2 / 500 per R/vA (at least a halving per window; Will 2026-12-06): saturated interchange-only
+#   prod4 runs (no streamer, smooth E_turb) show significant "trends" of 4e-6..7e-4 per R/vA over 500-windows
+#   (runs/review/subcrit_realdata_decaying.txt), all below it.
+DECAYING_MIN_RATE = float(np.log(2.0) / 500.0)
+BOOT_BLOCK, BOOT_N, BOOT_SEED = 50.0, 2000, 12345
 DBX_MAX = 0.5
+# E_ref: energy scale of the kicks (Will 2026-12-06), recorded in every subcrit point.json ("e_ref")
+E_REF = dict(value=238.4293, error=68.475, run="runs/prod4/P04B09-T2-k8", kP=0.8, kb=0.8, tier="T2",
+             window=[120.0, 1700.0], e_turb=217.3316,
+             definition="time average of the box-averaged total energy E (energy diagnostic, output.0d, all four "
+                        "fields, mean line included) of the reference run over its statistics window [t_s, t_end], "
+                        "t_s = t_sat + 50 rounded up to 10 (assess rule); error = zpinch_runtools.mean_and_error on the "
+                        "0.1 grid; e_turb = the same average of E_turb = E - E_line; computed by `campaign.py e-ref "
+                        "RUN` (2026-12-06)")
 STREAMER_TOL = 0.25                                  # outcome: fraction of time with |max_y dBx - n| < STREAMER_TOL
 BISECT_DEPTH = 2                                     # bisection levels in log kappa_beta at a line's edge
 DONOR_STATE = "donor_state.nc"                       # copy of the donor's final validated state in the run folder
 # tiny-grid tests only: CAMPAIGN_TEST_DECAY="DECAY_T_MIN,DECAY_WIN,DECAYING_T_MIN,DECAYING_WIN,T_INIT,T_STAT,
-#   T_STAT_MAX,EXT,T_STAT_MIN"; CAMPAIGN_TEST_FORCE_DECAY="run_id,run_id": check-decay reports "decayed" for those
-#   runs at their first check (to test the line logic deterministically)
+#   T_STAT_MAX,EXT,T_STAT_MIN[,T_REF[,BOOT_BLOCK]]"; CAMPAIGN_TEST_FORCE_DECAY="run_id,run_id": check-decay reports
+#   "decayed" for those runs at their first check (to test the line logic deterministically)
 if os.environ.get("CAMPAIGN_TEST_DECAY"):
     _v = [float(x) for x in os.environ["CAMPAIGN_TEST_DECAY"].split(",")]
     DECAY_T_MIN, DECAY_WIN, DECAYING_T_MIN, DECAYING_WIN = _v[:4]
     SUBCRIT = dict(t_init=_v[4], t_stat=_v[5], t_stat_max=_v[6], ext=_v[7])
     T_STAT_MIN = {k: _v[8] for k in T_STAT_MIN}
+    if len(_v) > 9:
+        T_REF = _v[9]
+    if len(_v) > 10:
+        BOOT_BLOCK = _v[10]
 
 
 def grid_points():
@@ -306,7 +326,9 @@ def make(a):
         cfg["ic"] = make_ic(a, ic_type)
     if mode == "subcrit":
         tsm = a.t_stat_min if getattr(a, "t_stat_min", None) is not None else T_STAT_MIN.get(ic_type or "kick")
-        cfg.update(mode="subcrit", decay_check=True, subcrit=dict(SUBCRIT, t_stat_min=float(tsm)))
+        cfg.update(mode="subcrit", decay_check=True, subcrit=dict(SUBCRIT, t_stat_min=float(tsm)), e_ref=dict(E_REF))
+        if cfg.get("ic", {}).get("kick"):
+            cfg["ic"]["kick"]["energy_over_e_ref"] = cfg["ic"]["kick"]["energy"] / E_REF["value"]
     if getattr(a, "line", None):
         cfg["line"] = a.line
     if a.t_end == "auto":
@@ -430,7 +452,8 @@ def subcrit_series(run, cfg):
         E_line = sum_{k_y > 0} [k_y^2 (|Phi|^2 + |Psi|^2) + c |dBpar|^2 + |upar|^2]   (w = 2 times the 1/2).
       dbx = max_y dBx(y), dBx = -d_y Psibar from line_y (reader mean_profiles, on the run's ny).
     Returns dict t, E, E_line, E_turb, dbx, e_turb0 (= E_turb at the first record, t = 0 for kicks and
-    continuations), and (t0d, q) = Q/Q_MHD at the 0d times.
+    continuations), e_turb_ref (= E_turb at t = T_REF, the decay rules' reference; None before T_REF), and
+    (t0d, q) = Q/Q_MHD at the 0d times.
     """
     _imports()
     from flucs.systems.zpinch_fourier.zpinch_readers import load_diag, mean_profiles
@@ -452,21 +475,46 @@ def subcrit_series(run, cfg):
     e_at = np.interp(t1, t0, e0)
     e_turb = e_at - e_line
     dbx = np.asarray(mp["dBx_y"])[o].max(axis=1)
-    return dict(t=t1, E=e_at, E_line=e_line, E_turb=e_turb, dbx=dbx, e_turb0=float(e_turb[0]), t0d=t0, q=q)
+    return dict(t=t1, E=e_at, E_line=e_line, E_turb=e_turb, dbx=dbx, e_turb0=float(e_turb[0]),
+                e_turb_ref=e_turb_ref(t1, e_turb), t0d=t0, q=q)
 
 
-def log_trend(t, y):
-    """slope of ln y vs t (OLS) and its error sigma = OLS error x sqrt(2 tau_int(residuals)) (zpinch_runtools)."""
-    _imports()
-    import zpinch_runtools as zr
+def e_turb_ref(t, e):
+    """E_turb at t = T_REF (linear interpolation between records); None if the series does not reach T_REF."""
+    t, e = np.asarray(t, float), np.asarray(e, float)
+    if not len(t) or t[0] > T_REF + 1e-9 or t[-1] < T_REF - 1e-9:
+        return None
+    return float(np.interp(T_REF, t, e))
+
+
+def log_trend(t, y, block=None, nboot=None, seed=None):
+    """
+    slope of ln y vs t (OLS) and its error sigma from a moving-block bootstrap of the OLS residuals: blocks of
+    BOOT_BLOCK R/vA (in records: ceil(BOOT_BLOCK / median record spacing), at least 2), drawn with replacement
+    (start uniform in [0, n - L]) and concatenated to length n, added to the fitted line and refitted; sigma = std
+    of the BOOT_N refitted slopes (fixed seed BOOT_SEED: the same series always gives the same sigma). Returns
+    (slope, nan) if the window holds fewer than two blocks (no significance test possible: no "decaying" verdict).
+    """
+    block = BOOT_BLOCK if block is None else block
+    nboot = BOOT_N if nboot is None else nboot
+    seed = BOOT_SEED if seed is None else seed
     t, ly = np.asarray(t, float), np.log(np.maximum(np.asarray(y, float), 1e-300))
-    if len(t) < 5:
+    n = len(t)
+    if n < 5:
         return np.nan, np.nan
-    A = np.vstack([t - t.mean(), np.ones_like(t)]).T
-    coef, *_ = np.linalg.lstsq(A, ly, rcond=None)
-    res = ly - A @ coef
-    se = np.sqrt(np.sum(res ** 2) / (len(t) - 2) / np.sum((t - t.mean()) ** 2))
-    return float(coef[0]), float(se * np.sqrt(2.0 * zr.integrated_autocorr_time(res)))
+    tc = t - t.mean()
+    stt = float(np.sum(tc ** 2))
+    slope = float(np.sum(tc * ly) / stt)
+    res = ly - ly.mean() - slope * tc
+    L = max(2, int(np.ceil(block / float(np.median(np.diff(t))) - 1e-9)))
+    if n < 2 * L:
+        return slope, np.nan
+    nb = int(np.ceil(n / L))
+    rng = np.random.default_rng(seed)
+    starts = rng.integers(0, n - L + 1, size=(nboot, nb))
+    idx = (starts[:, :, None] + np.arange(L)[None, None, :]).reshape(nboot, nb * L)[:, :n]
+    # refit of (fitted line + resampled residuals) with an intercept: slope* = slope + sum(tc r*) / stt (sum tc = 0)
+    return slope, float(np.std(slope + res[idx] @ tc / stt, ddof=1))
 
 
 def decay_verdict(sr, t_end=None):
@@ -478,16 +526,17 @@ def decay_verdict(sr, t_end=None):
     t_end = float(t[-1]) if t_end is None else float(t_end)
     k = t <= t_end + 1e-9
     t, e, dbx = t[k], e[k], dbx[k]
-    info = dict(t_end=t_end, e_turb0=sr["e_turb0"], e_turb_end=float(e[-1]))
+    eref = e_turb_ref(t, e)
+    info = dict(t_end=t_end, e_turb0=sr["e_turb0"], t_ref=T_REF, e_turb_ref=eref, e_turb_end=float(e[-1]))
     if t_end >= DECAY_T_MIN - 1e-9:
         w = t >= t_end - DECAY_WIN - 1e-9
         slope = np.polyfit(t[w], np.log(np.maximum(e[w], 1e-300)), 1)[0] if w.sum() >= 2 else np.nan
-        info.update(decay_slope=float(slope), decay_dbx_max=float(dbx[w].max()),
-                    decay_ratio=float(e[-1] / sr["e_turb0"]))
-        if slope < 0 and e[-1] < DECAY_FRAC * sr["e_turb0"] and dbx[w].max() < DBX_MAX:
+        ratio = e[-1] / eref if eref else np.nan
+        info.update(decay_slope=float(slope), decay_dbx_max=float(dbx[w].max()), decay_ratio=float(ratio))
+        if slope < 0 and ratio < DECAY_FRAC and dbx[w].max() < DBX_MAX:
             return "decayed", info
     if t_end >= DECAYING_T_MIN - 1e-9:
-        w = t >= t_end - DECAYING_WIN - 1e-9
+        w = t >= max(t_end - DECAYING_WIN, T_REF) - 1e-9
         slope, sig = log_trend(t[w], e[w])
         info.update(trend_slope=slope, trend_sigma=sig, trend_dbx_max=float(dbx[w].max()),
                     trend_dbx_mean=float(dbx[w].mean()))
@@ -513,7 +562,7 @@ def check_decay(a):
     if forced:
         what = "decayed"
     done = [x for x in seg_names(run) if os.path.exists(os.path.join(run, x, "SEG_OK"))]
-    msg = (f"t={info['t_end']:g} E_turb/E_turb(0) {info.get('decay_ratio', np.nan):.3e} "
+    msg = (f"t={info['t_end']:g} E_turb/E_turb(t={T_REF:g}) {info.get('decay_ratio', np.nan):.3e} "
            f"slope200 {info.get('decay_slope', np.nan):.3e} max dBx {info.get('decay_dbx_max', np.nan):.3f}"
            + (f" slope500 {info['trend_slope']:.3e} +- {info['trend_sigma']:.3e}" if "trend_slope" in info else ""))
     with open(os.path.join(run, "assess.log"), "a") as fh:
@@ -536,22 +585,25 @@ def outcome(run, cfg, verdict, t_s=None, extra=None):
     the "outcome" entry of point.json at FINAL (runs with an "ic" entry only): verdict, t_decay (+ rate),
     <Q/Q_MHD> +- error and <max_y dBx> +- error (zpinch_runtools.mean_and_error on the 0.1 grid), n =
     round(<max_y dBx>), fraction of time with |max_y dBx - n| < STREAMER_TOL, statistics window ([t_s, t_end] for
-    saturated / cap; the last DECAYING_WIN for decayed / decaying), and trend500 = (slope, sigma) of ln E_turb and
-    mean / max of max_y dBx over the last DECAYING_WIN (used by line-advance for a "not saturated (cap)" member).
+    saturated / cap; the last DECAYING_WIN, from T_REF at the earliest, for decayed / decaying), trend500 = (slope,
+    sigma) of ln E_turb (log_trend: block bootstrap) and mean / max of max_y dBx over [max(t_end - DECAYING_WIN,
+    T_REF), t_end] (used by line-advance for a "not saturated (cap)" member), e_turb0 = E_turb(0), e_turb_ref =
+    E_turb(T_REF) (the decay rules' reference), t_ref = T_REF.
     """
     _imports()
     import two_state as ts
     import zpinch_runtools as zr
     sr = subcrit_series(run, cfg)
     t_end = float(sr["t"][-1])
-    out = dict(verdict=verdict, t_end=t_end, e_turb0=sr["e_turb0"], e_turb_end=float(sr["E_turb"][-1]))
+    out = dict(verdict=verdict, t_end=t_end, e_turb0=sr["e_turb0"], t_ref=T_REF, e_turb_ref=sr["e_turb_ref"],
+               e_turb_end=float(sr["E_turb"][-1]))
     if verdict in ("decayed", "decaying"):
         es = open(os.path.join(run, "EARLY_STOP")).read() if os.path.exists(os.path.join(run, "EARLY_STOP")) else ""
         tok = dict(x.split("=", 1) for x in es.split() if "=" in x)
         out["t_decay"] = float(tok["t"]) if "t" in tok else t_end
         if "rate" in tok:
             out["rate"] = float(tok["rate"])
-        w0 = max(0.0, t_end - DECAYING_WIN)
+        w0 = max(min(T_REF, t_end), t_end - DECAYING_WIN)
     else:
         w0 = t_s if t_s is not None else max(cfg.get("subcrit", {}).get("t_stat_min", 0.0), t_end - DECAYING_WIN)
     tg = np.arange(w0, t_end + 1e-9, ts.DT)
@@ -563,7 +615,7 @@ def outcome(run, cfg, verdict, t_s=None, extra=None):
         n = int(round(md))
         out.update(Q_over_QMHD=[mq, eq], dbx_max=[md, ed], n=n,
                    frac_near_n=float(np.mean(np.abs(dg - n) < STREAMER_TOL)))
-    w = sr["t"] >= t_end - DECAYING_WIN - 1e-9
+    w = sr["t"] >= max(min(T_REF, t_end), t_end - DECAYING_WIN) - 1e-9
     slope, sig = log_trend(sr["t"][w], sr["E_turb"][w])
     out["trend500"] = dict(slope=slope, sigma=sig, dbx_mean=float(sr["dbx"][w].mean()),
                            dbx_max=float(sr["dbx"][w].max()))
@@ -871,7 +923,6 @@ def e_ref(a):
     t_s = float(np.ceil((t_sat + T0_OFFSET) / 10.0) * 10.0)
     t_end = float(sr["t"][-1])
     tg = np.arange(t_s, t_end + 1e-9, ts.DT)
-    _imports()
     from flucs.systems.zpinch_fourier.zpinch_readers import load_diag
     done = [x for x in seg_names(run) if os.path.exists(os.path.join(run, x, "SEG_OK"))]
     t0, d0 = load_diag([os.path.join(run, x, "output.0d.nc") for x in done], "energy", ["E"])

@@ -110,6 +110,8 @@ def log_has(folder, pattern):
 class Report:
     def __init__(self, title):
         self.title, self.nfail, self.lines = title, 0, []
+        self.info(f"flucs HEAD {os.environ.get('FLUCS_HEAD', '?')} ({os.environ.get('FLUCS_TREE', 'tree not checked')}); "
+                  f"campaign.py {CAMPAIGN}")
 
     def check(self, name, ok, detail=""):
         self.nfail += not ok

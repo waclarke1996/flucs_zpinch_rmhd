@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 Subcritical tooling, test 3 (rules part, CPU): campaign.decay_verdict / log_trend / _cap_may_advance on synthetic
-E_turb(t), max_y dBx(t) series with known answers (module thresholds, no test overrides).
+E_turb(t), max_y dBx(t) series with known answers (module thresholds, no test overrides; reference E_turb(T_REF),
+block-bootstrap trend sigma, DECAYING_MIN_RATE = ln 2 / 500).
 Copy: flucs/zpinch_tools/subcrit/subcrit_t3_rules.py.   Usage: python subcrit_t3_rules.py [CAMPAIGN_PY]
 """
 import importlib.util
@@ -33,13 +34,17 @@ def sr(e, dbx):
     return dict(t=t, E_turb=e, dbx=dbx, e_turb0=float(e[0]))
 
 
+hdr = f"campaign.py {path}; T_REF {C.T_REF:g}, DECAYING_MIN_RATE {C.DECAYING_MIN_RATE:.4e}, BOOT_BLOCK {C.BOOT_BLOCK:g}"
+print(f"INFO {hdr}; flucs HEAD {os.environ.get('FLUCS_HEAD', '?')}")
+
+
 cases = []
 lowb = np.full(t.size, 0.2)
-# 1 fast exponential decay (1e-3 reached by t ~ 230): decayed at the first check, t_end = 300
+# 1 fast exponential decay (E/E(50) = 5.5e-4 at t = 300): decayed at the first check, t_end = 300
 cases.append(("exp decay rate 0.03, dBx 0.2, t_end 300", sr(10 * np.exp(-0.03 * t), lowb), 300, "decayed"))
 # 2 same with a streamer (max dBx 0.6): never decayed / decaying
 cases.append(("exp decay rate 0.03, dBx 0.6, t_end 1000", sr(10 * np.exp(-0.03 * t), np.full(t.size, 0.6)), 1000, None))
-# 3 slow decay 0.004 (E/E0 = 0.13 at 500): not decayed; decaying at t_end = 500 (noise sigma 0.3, tau 10)
+# 3 slow decay 0.004 (E/E0 = 0.13 at 500): not decayed; decaying at t_end = 500 (noise sigma 0.3, tau 10; fit 50..500)
 cases.append(("slow decay rate 0.004 + red noise, t_end 500", sr(10 * np.exp(-0.004 * t + red(t.size)), lowb), 500,
               "decaying"))
 # 4 stationary red noise: none (at every t_end 500..1000 in steps of 100)
@@ -49,10 +54,19 @@ cases.append(("stationary red noise, t_end 500..1000", stat, [500, 600, 700, 800
 b = lowb.copy()
 b[250] = 0.55
 cases.append(("exp decay, one dBx = 0.55 at t = 250, t_end 300", sr(10 * np.exp(-0.03 * t), b), 300, None))
-# 6 decay below 1e-3 by t = 100, then rising (slope > 0 over the whole last-200 window): not decayed
-e6 = 10 * np.exp(-0.05 * t)
+# 6 decay below 1e-3 E(50) by t = 100, then rising (slope > 0 over the whole last-200 window): not decayed
+e6 = 10 * np.exp(-0.2 * t)
 e6[t > 100] = e6[t == 100] * np.exp(0.001 * (t[t > 100] - 100))
-cases.append(("below 1e-3 but rising over the last 200, t_end 300", sr(e6, lowb), 300, None))
+cases.append(("below 1e-3 E(50) but rising over the last 200, t_end 300", sr(e6, lowb), 300, None))
+# 7 kick-like: fast drop by 1e4 within 10 R/vA, then slow decay 0.01: E(300)/E(0) = 5.5e-6 (old reference: decayed),
+#   E(300)/E(50) = 0.08 -> not decayed at 300; at 500 the fit (50..500) sees rate 0.01 >= ln2/500 -> decaying
+e7 = 10 * np.exp(-np.log(1e4) * np.minimum(t, 10) / 10 - 0.01 * t)
+cases.append(("fast drop x1e-4 by t = 10, then rate 0.01: reference E(50), t_end 300", sr(e7, lowb), 300, None))
+cases.append(("fast drop x1e-4 by t = 10, then rate 0.01, t_end 500", sr(e7, lowb), 500, "decaying"))
+# 8 fast drop x1e-2 by t = 10, then stationary red noise: the decaying fit starts at T_REF = 50 (a fit over 0..500
+#   would see the drop): none at t_end 500
+e8 = 10 * np.exp(-np.log(1e2) * np.minimum(t, 10) / 10 + red(t.size))
+cases.append(("fast drop x1e-2 by t = 10, then stationary noise, t_end 500", sr(e8, lowb), 500, None))
 
 nfail = 0
 for name, s, tends, want in cases:
@@ -64,7 +78,12 @@ for name, s, tends, want in cases:
                         if k in info)
         print(f"{'PASS' if ok else 'FAIL'} {name} [t_end {te}]: got {got}, want {want};{extra}")
 
-# optional DECAYING_MIN_RATE (default 0 = off): with ln 2 / 500, a smooth 1e-4 drift is not "decaying", 0.004 is
+# DECAYING_MIN_RATE: default ln 2 / 500; with it a smooth 1e-4 drift is not "decaying", 0.004 is; with 0 it would be
+ok = abs(C.DECAYING_MIN_RATE - np.log(2) / 500) < 1e-15 and abs(C.T_REF - 50.0) < 1e-12 and C.BOOT_BLOCK >= 50.0
+nfail += not ok
+print(f"{'PASS' if ok else 'FAIL'} defaults: DECAYING_MIN_RATE = ln 2 / 500 = {C.DECAYING_MIN_RATE:.6e}, "
+      f"T_REF = {C.T_REF:g}, BOOT_BLOCK = {C.BOOT_BLOCK:g} R/vA")
+default_rate = C.DECAYING_MIN_RATE
 smooth = sr(np.exp(-1e-4 * t + 0.01 * red(t.size)), lowb)
 for rate, s_, want in ((0.0, smooth, "decaying"), (np.log(2) / 500, smooth, None),
                        (np.log(2) / 500, cases[2][1], "decaying")):
@@ -73,16 +92,38 @@ for rate, s_, want in ((0.0, smooth, "decaying"), (np.log(2) / 500, smooth, None
     nfail += got != want
     print(f"{'PASS' if got == want else 'FAIL'} DECAYING_MIN_RATE {rate:.2e}, series slope {info['trend_slope']:.2e}: "
           f"got {got}, want {want}")
-C.DECAYING_MIN_RATE = 0.0
+C.DECAYING_MIN_RATE = default_rate
 
-# log_trend sigma calibration: fraction of stationary red-noise windows (500 records) with |slope| > 3 sigma
-nf, nt = 0, 400
-for _ in range(nt):
-    x = red(501)
-    s, sg = C.log_trend(np.arange(501.0), np.exp(x))
-    nf += abs(s) > 3 * sg
-print(f"INFO log_trend: |slope| > 3 sigma in {nf}/{nt} stationary AR(1) windows (tau 10 records, 500 records; "
-      f"Gaussian 0.27 %): sigma underestimated for correlated noise (reported, not a pass criterion)")
+# log_trend (moving-block bootstrap): deterministic; white noise: sigma = the OLS formula within 15 %; fewer than two
+# blocks -> sigma nan; calibration on stationary AR(1) windows (fraction with |slope| > 3 sigma; Gaussian 0.27 %)
+tt = np.arange(451.0)
+xw = rng.normal(0, 0.3, tt.size)
+s1, g1 = C.log_trend(tt, np.exp(xw))
+s2, g2 = C.log_trend(tt, np.exp(xw))
+ok = s1 == s2 and g1 == g2 and np.isfinite(g1) and g1 > 0
+nfail += not ok
+print(f"{'PASS' if ok else 'FAIL'} log_trend bootstrap: repeatable and finite ({g1:.4e} == {g2:.4e})")
+for tau in (0, 10, 25):           # calibration: mean bootstrap sigma vs the true spread of the slope (reported only)
+    S, G = [], []
+    for _ in range(200):
+        x = rng.normal(0, 0.3, tt.size) if tau == 0 else red(tt.size, tau=float(tau))
+        s_, g_ = C.log_trend(tt, np.exp(x), nboot=500)
+        S.append(s_)
+        G.append(g_)
+    S, G = np.array(S), np.array(G)
+    print(f"INFO log_trend calibration ({'white' if tau == 0 else f'AR(1) tau {tau}'} noise, 450 R/vA, 200 series): "
+          f"<sigma_boot> / std(slope) = {G.mean() / S.std():.2f}; |slope| > 3 sigma_boot in {100 * np.mean(np.abs(S) > 3 * G):.1f} % "
+          f"(Gaussian 0.27 %)")
+_, g3 = C.log_trend(np.arange(0.0, 90.0), np.exp(rng.normal(0, 0.3, 90)))
+nfail += not np.isnan(g3)
+print(f"{'PASS' if np.isnan(g3) else 'FAIL'} log_trend: window 90 R/vA < 2 blocks -> sigma {g3}")
+print("INFO (previous white-noise x sqrt(2 tau_int) formula: |slope| > 3 sigma in 7/400 = 1.8 % of AR(1) tau 10 windows)")
+# false "decaying" on stationary noise with the full rule (3 sigma AND rate >= DECAYING_MIN_RATE), AR(1) tau 10 / 25
+for tau in (10.0, 25.0):
+    nf = 0
+    for _ in range(200):
+        nf += C.decay_verdict(sr(10 * np.exp(red(t.size, tau=tau)), lowb), 500)[0] == "decaying"
+    print(f"INFO full decaying rule on stationary AR(1) (tau {tau:g}, sd 0.3) at t_end 500: {nf}/200 false 'decaying'")
 
 # cap rule of line-advance
 cap = [(dict(slope=-1e-4, sigma=1e-4, dbx_mean=0.8), True), (dict(slope=-4e-4, sigma=1e-4, dbx_mean=0.8), False),

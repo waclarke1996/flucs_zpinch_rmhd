@@ -53,10 +53,19 @@ def check(work):
             not os.path.exists(os.path.join(dec, "t0400", "run.log")), str(segs_ok))
     p = json.load(open(os.path.join(dec, "point.json")))
     oc = p.get("outcome", {})
-    keys = {"verdict", "t_decay", "window", "Q_over_QMHD", "dbx_max", "n", "frac_near_n", "trend500", "e_turb0"}
-    R.check("DEC: outcome verdict decayed, t_decay 300, all fields", oc.get("verdict") == "decayed" and
-            oc.get("t_decay") == 300.0 and keys <= set(oc), f"missing {sorted(keys - set(oc))}; "
-            f"E_turb {oc.get('e_turb0', 0):.3e} -> {oc.get('e_turb_end', 0):.3e}")
+    keys = {"verdict", "t_decay", "window", "Q_over_QMHD", "dbx_max", "n", "frac_near_n", "trend500", "e_turb0",
+            "e_turb_ref", "t_ref"}
+    R.check("DEC: outcome verdict decayed, t_decay 300, all fields, reference E_turb(50)", oc.get("verdict") == "decayed"
+            and oc.get("t_decay") == 300.0 and keys <= set(oc) and oc.get("t_ref") == 50.0 and
+            (oc.get("e_turb_ref") or 0) > 0 and oc["e_turb_end"] < 1e-3 * oc["e_turb_ref"] and oc.get("window", [0])[0] >= 50,
+            f"missing {sorted(keys - set(oc))}; E_turb(0) {oc.get('e_turb0', 0):.3e}, E_turb(50) "
+            f"{oc.get('e_turb_ref') or 0:.3e} -> {oc.get('e_turb_end', 0):.3e}; window {oc.get('window')}")
+    er = p.get("e_ref", {})
+    R.check("DEC: point.json e_ref 238.4293 with definition; kick energy / E_ref recorded",
+            er.get("value") == 238.4293 and "definition" in er and er.get("run", "").endswith("P04B09-T2-k8") and
+            abs(p.get("ic", {}).get("kick", {}).get("energy_over_e_ref", 0) - 0.05 / 238.4293) < 1e-15,
+            f"e_ref {er.get('value')} window {er.get('window')}; energy_over_e_ref "
+            f"{p.get('ic', {}).get('kick', {}).get('energy_over_e_ref')}")
     ic = p.get("ic", {})
     R.check("DEC: ic provenance (kick, E 0.05, seed, partition)", ic.get("type") == "kick" and
             ic.get("kick", {}).get("energy") == 0.05 and ic["kick"].get("partition") == [0.25] * 4, str(ic)[:160])
