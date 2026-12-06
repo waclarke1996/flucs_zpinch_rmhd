@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""
+Subcritical tooling: the "decaying" rule (campaign.decay_verdict) applied to SATURATED prod4 runs (read-only), at
+t_end = 500, 600, ... (as check-decay would after each segment). Prints, per run: tau_int of ln E_turb, <max_y dBx>,
+and per check the verdict (. none, d decaying, D decayed) with slope/sigma, then the fitted rate and the ratio of the
+window's last-100 to first-100 mean of E_turb for each flagged check (every 200).
+Copy: flucs/zpinch_tools/subcrit/.  Usage: python subcrit_realdata_decaying.py RUN_ID ... > subcrit_realdata_decaying.txt
+"""
+import importlib.util, os, json, numpy as np, sys
+spec = importlib.util.spec_from_file_location("campaign", os.path.expanduser("~/flucs_work/flucs/zpinch_tools/stage4a/campaign.py"))
+C = importlib.util.module_from_spec(spec); spec.loader.exec_module(C)
+C._imports()
+import zpinch_runtools as zr
+for r in sys.argv[1:]:
+    run = os.path.expanduser(f"~/flucs_work/runs/prod4/{r}")
+    cfg = json.load(open(run + "/point.json"))
+    s = C.subcrit_series(run, cfg)
+    w = s["t"] >= 500
+    tau = zr.integrated_autocorr_time(np.log(s["E_turb"][w]))
+    out = []
+    for te in range(500, int(s["t"][-1]) + 1, 100):
+        v, info = C.decay_verdict(s, te)
+        out.append(f"{te}:{'D' if v=='decayed' else 'd' if v else '.'}{info.get('trend_slope',0)/max(info.get('trend_sigma',1e-30),1e-30):+.1f}")
+    print(f"{r}: tau_int(ln E_turb) {tau:.1f} R/vA, <dbx> {s['dbx'][w].mean():.2f}, frac dbx<0.5 {np.mean(s['dbx'][w]<0.5):.2f}")
+    print("   " + " ".join(out))
+for r in sys.argv[1:]:
+    run = os.path.expanduser(f"~/flucs_work/runs/prod4/{r}")
+    s = C.subcrit_series(run, json.load(open(run + "/point.json")))
+    t, e = s["t"], s["E_turb"]
+    m = lambda a, b: e[(t >= a) & (t < b)].mean()
+    print(f"{r}: <E_turb> per 100: " + " ".join(f"{m(a, a+100):.0f}" for a in range(100, int(t[-1]), 100)))
+    for te in range(600, int(t[-1]) + 1, 200):
+        v, info = C.decay_verdict(s, te)
+        if v: print(f"   t_end {te}: {v}, rate {info['rate']:.2e}/R/vA, last100/first100 of window {m(te-100, te)/m(te-500, te-400):.2f}")

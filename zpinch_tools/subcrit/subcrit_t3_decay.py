@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""
+Subcritical tooling, test 3 (chains, GPU): the decay rule inside chain_run.sh with the module thresholds.
+  setup WORKDIR: campaign.py make (CLI) of two 48x24x48 subcrit chains in WORKDIR/R:
+    DEC  kP 0.4, kb 0.1 (linearly stable), kick E = 0.05, auto_extend, default subcrit length (15 segments of 100);
+         its inputs are edited to plain viscosity nu k^2 (kperp = kz = 0.1, power 1) so that it really decays
+         (E_turb ~ exp(-0.05 t) or faster): expect check-decay "decayed" at t = 300 -> EARLY_STOP, FINAL, outcome.
+    SAT  kP 2.26, kb 0.283 (A2, supercritical), kick E = 1, --t-end 600, no auto_extend: must not be stopped
+         (checks at t = 100..600, including the "decaying" rule at 500 and 600).
+  check WORKDIR: verdicts, EARLY_STOP text, FINAL, point.json ic / outcome, assess.log entries.
+run.sh (in WORKDIR) runs setup, both chains (CAMPAIGN_PY = the branch campaign.py), check.
+Copy: flucs/zpinch_tools/subcrit/.
+"""
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import subcrit_common as sc  # noqa: E402
+
+TINY = ["--tier", "T1", "--grid", "48,24,48", "--nu-perp", "2e-6", "--nu-z", "1e-8", "--cadence", "test",
+        "--mode", "subcrit", "--ic", "kick"]
+
+
+def setup(work):
+    R = os.path.join(work, "R")
+    os.makedirs(R, exist_ok=True)
+    py = sc.VENV_PY
+    subprocess.run([py, sc.CAMPAIGN, "make", os.path.join(R, "DEC"), "--kP", "0.4", "--kb", "0.1", *TINY,
+                    "--kick-energy", "0.05", "--auto-extend"], check=True)
+    for f in glob.glob(os.path.join(R, "DEC", "t*", "input.toml")):
+        s = open(f).read()
+        s2 = re.sub(r"\[hyperdissipation\]\n.*?\n\n", "[hyperdissipation]  # TEST: plain viscosity (decay test)\n"
+                    "kperp = 0.1\nkperp_power = 1\nkz = 0.1\nkz_power = 1\n\n", s, flags=re.S)
+        assert s2 != s
+        open(f, "w").write(s2)
+    subprocess.run([py, sc.CAMPAIGN, "make", os.path.join(R, "SAT"), "--kP", "2.2627417", "--kb", "0.28284271",
+                    *TINY, "--kick-energy", "1.0", "--t-end", "600"], check=True)
+
+
+def check(work):
+    R = sc.Report("test 3 (decay rule in chains)")
+    dec, sat = os.path.join(work, "R", "DEC"), os.path.join(work, "R", "SAT")
+    es = open(os.path.join(dec, "EARLY_STOP")).read().strip() if os.path.exists(os.path.join(dec, "EARLY_STOP")) else ""
+    R.check("DEC: EARLY_STOP 'decayed t=300'", es.startswith("t0300 decayed t=300"), repr(es))
+    fin = open(os.path.join(dec, "FINAL")).read().strip() if os.path.exists(os.path.join(dec, "FINAL")) else ""
+    R.check("DEC: FINAL with outcome decayed", "outcome decayed" in fin, fin[:160])
+    segs_ok = sorted(os.path.basename(os.path.dirname(p)) for p in glob.glob(os.path.join(dec, "t*", "SEG_OK")))
+    R.check("DEC: segments t0100..t0300 done, t0400 not run", segs_ok == ["t0100", "t0200", "t0300"] and
+            not os.path.exists(os.path.join(dec, "t0400", "run.log")), str(segs_ok))
+    p = json.load(open(os.path.join(dec, "point.json")))
+    oc = p.get("outcome", {})
+    keys = {"verdict", "t_decay", "window", "Q_over_QMHD", "dbx_max", "n", "frac_near_n", "trend500", "e_turb0"}
+    R.check("DEC: outcome verdict decayed, t_decay 300, all fields", oc.get("verdict") == "decayed" and
+            oc.get("t_decay") == 300.0 and keys <= set(oc), f"missing {sorted(keys - set(oc))}; "
+            f"E_turb {oc.get('e_turb0', 0):.3e} -> {oc.get('e_turb_end', 0):.3e}")
+    ic = p.get("ic", {})
+    R.check("DEC: ic provenance (kick, E 0.05, seed, partition)", ic.get("type") == "kick" and
+            ic.get("kick", {}).get("energy") == 0.05 and ic["kick"].get("partition") == [0.25] * 4, str(ic)[:160])
+    al = open(os.path.join(dec, "assess.log"), encoding="utf-8", errors="replace").read()
+    R.info("DEC assess.log: " + " | ".join(x[20:140] for x in al.strip().splitlines()))
+    # SAT
+    R.check("SAT: no EARLY_STOP", not os.path.exists(os.path.join(sat, "EARLY_STOP")))
+    segs_ok = sorted(os.path.basename(os.path.dirname(p)) for p in glob.glob(os.path.join(sat, "t*", "SEG_OK")))
+    R.check("SAT: all 6 segments done", len(segs_ok) == 6, str(segs_ok))
+    al = open(os.path.join(sat, "assess.log"), encoding="utf-8", errors="replace").read().strip().splitlines() if \
+        os.path.exists(os.path.join(sat, "assess.log")) else []
+    nnone = sum(" check-decay none " in x for x in al)
+    R.check("SAT: six checks, all 'none'", nnone == 6 and len(al) == 6, f"{nnone} none of {len(al)}")
+    for x in al[-2:]:
+        R.info("SAT " + x[20:200])
+    cfg = json.load(open(os.path.join(sat, "point.json")))
+    camp = sc.campaign()
+    s = camp.subcrit_series(sat, cfg)
+    R.info(f"SAT: E_turb(0) {s['e_turb0']:.3f}, <E_turb> t>=300 {s['E_turb'][s['t'] >= 300].mean():.3f}, "
+           f"<max_y dBx> t>=300 {s['dbx'][s['t'] >= 300].mean():.3f}")
+    return R.done(os.path.join(work, "result.txt"))
+
+
+if __name__ == "__main__":
+    what, work = sys.argv[1], os.path.abspath(sys.argv[2])
+    if what == "setup":
+        setup(work)
+    else:
+        sys.exit(check(work))

@@ -138,7 +138,7 @@ for seg in "${segs[@]}"; do
         break
     fi
     if [ "$dchk" = 1 ]; then
-        $PY $CAMP check-decay "$here" 2>&1 | grep -v -i "cupy\|warn" | sed 's/^/   check-decay: /'
+        PYTHONWARNINGS=ignore $PY $CAMP check-decay "$here" 2>&1 | grep -v -i "cupy\|warn" | sed 's/^/   check-decay: /'
         drc=${PIPESTATUS[0]}
         if [ "$drc" = 20 ] && [ -f "$here/EARLY_STOP" ]; then
             echo "segment $seg: $(cat "$here/EARLY_STOP") -> chain stopped"

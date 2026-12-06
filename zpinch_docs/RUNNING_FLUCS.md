@@ -159,3 +159,51 @@ $PY $C plan                                               # campaign_plan.txt (G
 - Run `bash ~/flucs_work/flucs/zpinch_tools/sync.sh` before every commit (copies docs -> flucs/zpinch_docs/, scripts and
   verification texts from runs/ -> flucs/zpinch_tools/<same path>; never moves; refuses .nc/.png/run logs/> 1 MB).
   New scripts must be added to its TOOLS list.
+
+## 9. Subcritical tooling (flucs branch subcrit-tools; tasks/subcritical_tooling_claude_code_task.md)
+Solver (ZPinchFourier):
+```
+[init]  method = "kick"; energy = E; kperp_max = 3.0; kz_max = 2.0; partition = [0.25, 0.25, 0.25, 0.25]
+        rand_seed = 257; streamer_amp = 0.0; streamer_upar_ratio = 0.0
+[restart]  scale_fields = [s_Phi, s_Psi, s_dBpar, s_upar]     # default [1, 1, 1, 1]; applied after reading the state
+```
+- kick: solved modes with 0 < k_perp <= kperp_max, |k_z| <= kz_max, the mean line k_x = k_z = 0 excluded; random phases;
+  equal ENERGY per mode in each field (|Phi_k|, |Psi_k| ~ 1/k_perp, |dBpar_k|, |upar_k| flat); k_y = 0 plane exactly
+  Hermitian; each field rescaled to partition[i] x E (energy-diagnostic E: w = 2 for k_y > 0, c = 1 + 1/kb on dBpar).
+  Streamer seed (added on top): Psi(k_y = 1) = A/2 (dBx = -d_y Psibar = A sin y), upar(k_y = 1) = -i R A/2 (upar = R dBx).
+- Every restart logs the per-field energies of the state as read (after mode copy onto the new grid):
+  "Restart state: E parts ..." or "Restart scale_fields = [...]: E parts ... -> ...".
+Campaign (zpinch_tools/stage4a/campaign.py; all new behaviour keyed on point.json "ic" / "mode": "subcrit" / "line"):
+```
+C=campaign.py; $PY $C e-ref runs/prod4/P04B09-T2-k8            # <E>, <E_turb> over the statistics window (E_ref)
+$PY $C make ROOT/K-P04B05-E1-T1 --kP 0.8 --kb 0.2 --tier T1 --mode subcrit --ic kick --kick-energy E --auto-extend --enqueue
+$PY $C make ROOT/KS-P04B05-T1 ... --ic kick+streamer --kick-energy E [--streamer 1.2,9]
+$PY $C make ROOT/S-... ... --ic scaled --donor RUN --scale 1,1,0.5,0.5     (or --ic continuation --donor RUN)
+$PY $C line-make ROOT L04 --kP 0.8 --donor runs/prod4/P04B09-T2-k8 --kb-list 0.5657,0.4,... --tier T1
+$PY $C workers ROOT --workers h200:2,a100:1 [--camp PATH]    # worker folders; prints the queue.sh commands
+```
+- `--donor RUN`: copies RUN's final validated state (last SEG_OK segment) to RUN_NEW/donor_state.nc; the first segment
+  has restart_from = "../donor_state.nc", reset_time = true (time from 0) and scale_fields if --scale. chain_run.sh
+  validates a donor start without the grid check (T2 donor -> T1: FLUCS copies the common modes, ~0.4 % of E lost).
+- point.json `ic` = {type, kick options, donor {run_id, run, state_src, t_state, final, parameters}, scale_fields};
+  `mode` "subcrit", `decay_check` true, `subcrit` = {t_init 1500, t_stat 1000, t_stat_max 4000, ext 500, t_stat_min
+  500 (kicks) / 300 (continuation)}; `line` for line members. After FINAL: `outcome` = {verdict saturated | decayed |
+  decaying | not saturated (cap) | runaway, t_end, t_decay (+ rate), window, Q_over_QMHD [mean, err], dbx_max [mean,
+  err] (max_y dBx), n = round(<max_y dBx>), frac_near_n (|max_y dBx - n| < 0.25), trend500, e_turb0, e_turb_end}.
+- E_turb = E (energy diagnostic, output.0d) - E_line (k_x = k_z = 0 line from zp_profiles line_y, output.1d);
+  max_y dBx from line_y (mean_profiles). Decay checks after every segment (chain_run.sh -> `campaign.py check-decay`):
+  * decayed: t >= 300; over the last 200: slope of ln E_turb < 0, E_turb(t) < 1e-3 E_turb(0), max_y dBx < 0.5 throughout;
+  * decaying: t >= 500; over the last 500: slope of ln E_turb < 0 at > 3 sigma (OLS x sqrt(2 tau_int)) and max_y dBx
+    < 0.5 throughout (optional DECAYING_MIN_RATE, default off).
+  Either -> EARLY_STOP "tEEEE decayed|decaying t=... [rate=...]" -> assess: FINAL with that outcome. assess (subcrit)
+  never extends a run with a decay trend, and starts statistics at max(t_sat + 50, t_stat_min).
+- Lines: ROOT/lines/LINE.json (points, history, phase scan|bisect, bracket, edge, status). The lane worker calls
+  `line-advance ROOT LINE` after a member's FINAL: saturated -> next kappa_beta from its final state; "not saturated
+  (cap)" advances only without a significant negative E_turb trend over the last 500 and with <max_y dBx> >= 0.5,
+  otherwise "paused: needs Will"; decayed/decaying -> edge, then 2 bisection levels at the geometric mean of the bracket,
+  each from the last saturated state; then "done". Run ids L04-B07-T1, bisection L04-B07.5-T1 / L04-B07.25-T1
+  (scan index m), kicks K-P04B05-E1-T1 / -E03-, streamer KS-P04B05-T1, scaled S-...; queue entries rank 00 (lines) / 10.
+- Copies: the chains call CAMPAIGN_PY (lane.cfg CAMP) or runs/stage4a/campaign.py. Sync runs/stage4a/{campaign.py,
+  chain_run.sh,lane_worker.sh} FROM the tracked copies before production; sync.sh copies the other way (it would revert).
+- Tests: runs/review/subcrit_t{1..4}_*.py, subcrit_t3_rules.py, subcrit_realdata_decaying.py, subcrit_truncation.py
+  (copies in zpinch_tools/subcrit/); outputs in runs/subcrit_test/, runs/subcrit_speed/.

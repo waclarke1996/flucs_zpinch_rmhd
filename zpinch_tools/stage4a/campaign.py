@@ -8,6 +8,15 @@ Stage 4a STEP 5: production-scan campaign tooling (DRY RUN: writes CSV / plan fi
     python campaign.py make RUN --kP X --kb Y --tier T1 [--grid nx,ny,nz --nu-perp A --nu-z B --cadence test ...]
     python campaign.py extend RUN --t-end T                     -> append segments up to T (refuses after EARLY_STOP)
     python campaign.py assess RUN                               -> extension-rule verdict for a finished chain
+Subcritical campaign (zpinch_docs/RUNNING_FLUCS.md "Subcritical tooling"; prod4 behaviour unchanged):
+    python campaign.py make RUN --kP X --kb Y --tier T1 --mode subcrit --ic kick --kick-energy E [--streamer A,R ...]
+    python campaign.py make RUN ... --mode subcrit --ic continuation|scaled --donor DONOR_RUN [--scale s1,s2,s3,s4]
+                                     [--auto-extend --enqueue]  (todo entry in RUN's parent ROOT/queue)
+    python campaign.py check-decay RUN                          -> rc 20 + EARLY_STOP if decayed / decaying
+    python campaign.py line-make ROOT LINE --kP X --donor RUN --kb-list kb1,kb2,...  [--tier T1 ...]
+    python campaign.py line-advance ROOT LINE                   (lane worker, after a line member's FINAL)
+    python campaign.py e-ref RUN                                -> time-averaged E, E_turb over the statistics window
+    python campaign.py workers ROOT --workers h200:2,rtx:1 [--camp CAMPAIGN_PY]  -> worker folders + queue commands
 
 Chains: segments of SEG = 100 R/vA (multiple of every save_time), white noise 1e-5 seed 257 (1e-3 is NOT linear on
 these grids: |X_k| = amplitude on every mode gives E(0) = 0.6 at 1e-5 on T2, i.e. 6e3 at 1e-3, above saturation).

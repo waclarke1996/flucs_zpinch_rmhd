@@ -1,0 +1,29 @@
+P04B09-T2-k8: tau_int(ln E_turb) 34.7 R/vA, <dbx> 3.68, frac dbx<0.5 0.00
+   500:.+2.0 600:.-0.7 700:.+2.0 800:.+1.7 900:.+0.6 1000:.+1.5 1100:.+1.4 1200:.+2.0 1300:.-0.1 1400:.-2.2 1500:.-3.7 1600:.-2.6 1700:.-1.1
+P00B11-T2-k8: tau_int(ln E_turb) 12.0 R/vA, <dbx> 3.29, frac dbx<0.5 0.00
+   500:.+1.9 600:.-2.5 700:.-3.8 800:.+0.3 900:.+1.0 1000:.+2.0 1100:.+0.6 1200:.-0.7 1300:.-0.1 1400:.-0.3 1500:.-0.5 1600:.-2.1 1700:.-1.8
+P08B06-T1-k8: tau_int(ln E_turb) 111.5 R/vA, <dbx> 0.00, frac dbx<0.5 1.00
+   500:.+2.0 600:d-7.3 700:d-7.7 800:d-5.2 900:d-5.5 1000:d-3.2 1100:.-3.0 1200:d-4.3 1300:d-5.5 1400:.-1.6 1500:.+0.4 1600:.+2.7
+P09B03-T1-k8: tau_int(ln E_turb) 0.5 R/vA, <dbx> 0.00, frac dbx<0.5 1.00
+   500:.+2.5 600:.+2.5 700:.+4.0 800:.-0.5 900:d-3.0 1000:d-4.8 1100:d-5.3 1200:d-4.9 1300:d-4.3 1400:d-4.5 1500:d-5.9 1600:d-8.8
+P10B00-T1-k8: tau_int(ln E_turb) 124.7 R/vA, <dbx> 0.00, frac dbx<0.5 1.00
+   500:.+2.3 600:d-3.7 700:d-10.4 800:d-8.7 900:d-32.7 1000:d-40.4 1100:d-40.7 1200:d-32.8 1300:d-24.7 1400:d-19.7 1500:d-18.8 1600:d-22.0
+P04B09-T2-k8: <E_turb> per 100: 93 99 79 108 87 366 195 134 487 578 506 121 290 83 105 120
+P00B11-T2-k8: <E_turb> per 100: 154 148 138 106 101 87 209 136 237 134 230 148 201 102 91 97
+P08B06-T1-k8: <E_turb> per 100: 1 1 1 1 1 1 1 1 1 1 0 0 1 1 1
+   t_end 600: decaying, rate 6.87e-04/R/vA, last100/first100 of window 0.79
+   t_end 800: decaying, rate 4.44e-04/R/vA, last100/first100 of window 0.83
+   t_end 1000: decaying, rate 1.12e-04/R/vA, last100/first100 of window 0.95
+   t_end 1200: decaying, rate 2.38e-04/R/vA, last100/first100 of window 0.91
+P09B03-T1-k8: <E_turb> per 100: 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+   t_end 1000: decaying, rate 3.64e-05/R/vA, last100/first100 of window 0.99
+   t_end 1200: decaying, rate 3.03e-05/R/vA, last100/first100 of window 0.99
+   t_end 1400: decaying, rate 2.47e-05/R/vA, last100/first100 of window 0.99
+   t_end 1600: decaying, rate 4.28e-05/R/vA, last100/first100 of window 0.98
+P10B00-T1-k8: <E_turb> per 100: 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+   t_end 600: decaying, rate 2.33e-05/R/vA, last100/first100 of window 0.99
+   t_end 800: decaying, rate 1.84e-05/R/vA, last100/first100 of window 0.99
+   t_end 1000: decaying, rate 1.02e-05/R/vA, last100/first100 of window 1.00
+   t_end 1200: decaying, rate 6.52e-06/R/vA, last100/first100 of window 1.00
+   t_end 1400: decaying, rate 3.73e-06/R/vA, last100/first100 of window 1.00
+   t_end 1600: decaying, rate 4.11e-06/R/vA, last100/first100 of window 1.00

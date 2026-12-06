@@ -85,7 +85,7 @@ while true; do
         nfail=0
         line=$(sed -n 's/^ *"line": *"\([^"]*\)".*/\1/p' "$run/point.json" | head -1)
         if [ -n "$line" ]; then
-            $PY "$CAMP" line-advance "$ROOT" "$line" 2>&1 | grep -v -i "cupy\|warn" | sed "s/^/$(date -Is) line-advance: /"
+            PYTHONWARNINGS=ignore $PY "$CAMP" line-advance "$ROOT" "$line" 2>&1 | grep -v -i "cupy\|warn" | sed "s/^/$(date -Is) line-advance: /"
             [ "${PIPESTATUS[0]}" = 0 ] || log "WARNING: line-advance $line failed (see above): line not advanced"
         fi
     else
