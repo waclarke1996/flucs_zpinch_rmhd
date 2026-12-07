@@ -110,8 +110,11 @@ STREAMER_A, STREAMER_R = 1.2, 9.0                    # streamer-seeded kick defa
 #   subcrit_kick_budget.txt), not E_turb(t = 0). Times are counted from the run's start (kicks; continuations with
 #   reset_time = true).
 T_REF = 50.0
-# "decayed" (§0): t_end >= DECAY_T_MIN; over [t_end - DECAY_WIN, t_end]: log-linear slope of E_turb < 0,
-#   E_turb(t_end) < DECAY_FRAC x E_turb(T_REF) and max_y dBx < DBX_MAX at every record.
+# "decayed" (§0): t_end >= DECAY_T_MIN; over [t_end - DECAY_WIN, t_end]: log-linear slope of E_turb < 0 and
+#   E_turb(t_end) < DECAY_FRAC x E_turb(T_REF). No max_y dBx condition (Will 2026-12-07): the mean line
+#   (k_x = k_z = 0) has k_par = 0 and hyperviscous damping ~4e-11 at k_y = 1, so a streamer stays frozen when the
+#   turbulence dies (line members <max_y dBx> ~3.7, kick + streamer runs could otherwise never be "decayed");
+#   outcome() records dbx_end and fossil_streamer instead. DBX_MAX stays in "decaying" and in _cap_may_advance.
 DECAY_T_MIN, DECAY_WIN, DECAY_FRAC = 300.0, 200.0, 1e-3
 # "decaying" (Will 2026-12-06): t_end >= DECAYING_T_MIN; over [max(t_end - DECAYING_WIN, T_REF), t_end] (the fit never
 #   includes the initial adjustment before T_REF): slope of ln E_turb < 0 at more than DECAYING_NSIG sigma, fitted
@@ -537,7 +540,7 @@ def decay_verdict(sr, t_end=None):
         slope = np.polyfit(t[w], np.log(np.maximum(e[w], 1e-300)), 1)[0] if w.sum() >= 2 else np.nan
         ratio = e[-1] / eref if eref else np.nan
         info.update(decay_slope=float(slope), decay_dbx_max=float(dbx[w].max()), decay_ratio=float(ratio))
-        if slope < 0 and ratio < DECAY_FRAC and dbx[w].max() < DBX_MAX:
+        if slope < 0 and ratio < DECAY_FRAC:
             return "decayed", info
     if t_end >= DECAYING_T_MIN - 1e-9:
         w = t >= max(t_end - DECAYING_WIN, T_REF) - 1e-9
@@ -624,7 +627,8 @@ def outcome(run, cfg, verdict, t_s=None, extra=None):
     saturated / cap; the last DECAYING_WIN, from T_REF at the earliest, for decayed / decaying), trend500 = (slope,
     sigma) of ln E_turb (log_trend: block bootstrap) and mean / max of max_y dBx over [max(t_end - DECAYING_WIN,
     T_REF), t_end] (used by line-advance for a "not saturated (cap)" member), e_turb0 = E_turb(0), e_turb_ref =
-    E_turb(T_REF) (the decay rules' reference), t_ref = T_REF.
+    E_turb(T_REF) (the decay rules' reference), t_ref = T_REF, dbx_end = max_y dBx at the last record and
+    fossil_streamer = (verdict "decayed" and dbx_end >= DBX_MAX: a frozen mean-line streamer left by dead turbulence).
     """
     _imports()
     import two_state as ts
@@ -632,7 +636,8 @@ def outcome(run, cfg, verdict, t_s=None, extra=None):
     sr = subcrit_series(run, cfg)
     t_end = float(sr["t"][-1])
     out = dict(verdict=verdict, t_end=t_end, e_turb0=sr["e_turb0"], t_ref=T_REF, e_turb_ref=sr["e_turb_ref"],
-               e_turb_end=float(sr["E_turb"][-1]))
+               e_turb_end=float(sr["E_turb"][-1]), dbx_end=float(sr["dbx"][-1]))
+    out["fossil_streamer"] = bool(verdict == "decayed" and out["dbx_end"] >= DBX_MAX)
     if verdict in ("decayed", "decaying"):
         es = open(os.path.join(run, "EARLY_STOP")).read() if os.path.exists(os.path.join(run, "EARLY_STOP")) else ""
         tok = dict(x.split("=", 1) for x in es.split() if "=" in x)

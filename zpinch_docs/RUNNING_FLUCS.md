@@ -191,17 +191,25 @@ $PY $C workers ROOT --workers h200:2,a100:1 [--camp PATH]    # worker folders; p
   definition} (campaign.E_REF: <E> over the reference run's statistics window; kicks also record ic.kick.energy_over_e_ref);
   `line` for line members. After FINAL: `outcome` = {verdict saturated | decayed | decaying | not saturated (cap) |
   runaway, t_end, t_decay (+ rate), window, Q_over_QMHD [mean, err], dbx_max [mean, err] (max_y dBx), n =
-  round(<max_y dBx>), frac_near_n (|max_y dBx - n| < 0.25), trend500, e_turb0, t_ref, e_turb_ref, e_turb_end}.
+  round(<max_y dBx>), frac_near_n (|max_y dBx - n| < 0.25), trend500, e_turb0, t_ref, e_turb_ref, e_turb_end, dbx_end,
+  fossil_streamer}.
 - E_turb = E (energy diagnostic, output.0d) - E_line (k_x = k_z = 0 line from zp_profiles line_y, output.1d);
   max_y dBx from line_y (mean_profiles). Decay checks after every segment (chain_run.sh -> `campaign.py check-decay`):
   reference energy E_turb(T_REF = 50) (after the fast initial adjustment; an E_ref kick loses ~96 % of E to
   hyperdissipation within 5 R/vA: runs/review/subcrit_kick_budget.txt);
-  * decayed: t >= 300; over the last 200: slope of ln E_turb < 0, E_turb(t) < 1e-3 E_turb(50), max_y dBx < 0.5 throughout;
+  * decayed: t >= 300; over the last 200: slope of ln E_turb < 0 and E_turb(t) < 1e-3 E_turb(50). No max_y dBx
+    condition (2026-12-07): the mean line (k_x = k_z = 0) has k_par = 0 and hyperviscous damping ~4e-11 at k_y = 1, so a
+    streamer stays frozen when the turbulence dies (line members, <max_y dBx> ~3.7, and kick + streamer runs could
+    never be "decayed"). outcome records dbx_end (max_y dBx at the last record) and fossil_streamer (decayed and
+    dbx_end >= 0.5);
   * decaying: t >= 500; over [max(t - 500, 50), t]: slope of ln E_turb < 0 at > 3 sigma, rate -slope >= ln 2 / 500
     (DECAYING_MIN_RATE) and max_y dBx < 0.5 throughout; sigma = moving-block bootstrap of the OLS residuals (blocks
     50 R/vA, 2000 resamples, fixed seed). Calibration (subcrit_t3_rules.py): sigma_boot is 13-32 % low on synthetic
-    white / AR(1) noise (few blocks per window), so the 3 sigma test alone is not conservative; the minimum rate is
-    what excludes the saturated prod4 runs (subcrit_realdata_decaying.txt: 0 false "decaying").
+    white / AR(1) noise (few blocks per window), so the 3 sigma test alone is not conservative. What excludes the
+    saturated prod4 runs (subcrit_realdata_decaying.txt: 0 false "decaying"): for the runs without a streamer
+    (P08B06, P09B03, P10B00) the minimum rate; for the streamer runs (P04B09, P00B11) the dBx guard. With the guard
+    off, P04B09 would be "decaying" at t = 1600 even with persistence (rates 4.4e-3 and 3.0e-3 at 1500 / 1600, above
+    ln 2 / 500), P00B11 at one check (700). The dBx guard therefore stays in "decaying" (and in the cap rule).
     Persistence: "decaying" fires only if it also held at the previous check (end of the previous validated segment,
     SEG_OK time; recomputed from the same data, no state kept): with 100-R/vA segments the earliest "decaying" is at
     t = 600; a transient dip decaying at one check only never fires. "decayed" fires at once. assess.log notes a

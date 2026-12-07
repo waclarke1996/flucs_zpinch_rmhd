@@ -2,7 +2,8 @@
 """
 Subcritical tooling, test 3 (rules part, CPU): campaign.decay_verdict / log_trend / _cap_may_advance on synthetic
 E_turb(t), max_y dBx(t) series with known answers (module thresholds, no test overrides; reference E_turb(T_REF),
-block-bootstrap trend sigma, DECAYING_MIN_RATE = ln 2 / 500, "decaying" only at two consecutive checks).
+block-bootstrap trend sigma, DECAYING_MIN_RATE = ln 2 / 500, "decaying" only at two consecutive checks; "decayed"
+without a max_y dBx condition, the dBx guard kept in "decaying").
 Copy: flucs/zpinch_tools/subcrit/subcrit_t3_rules.py.   Usage: python subcrit_t3_rules.py [CAMPAIGN_PY]
 """
 import importlib.util
@@ -42,18 +43,21 @@ cases = []
 lowb = np.full(t.size, 0.2)
 # 1 fast exponential decay (E/E(50) = 5.5e-4 at t = 300): decayed at the first check, t_end = 300
 cases.append(("exp decay rate 0.03, dBx 0.2, t_end 300", sr(10 * np.exp(-0.03 * t), lowb), 300, "decayed"))
-# 2 same with a streamer (max dBx 0.6): never decayed / decaying
-cases.append(("exp decay rate 0.03, dBx 0.6, t_end 1000", sr(10 * np.exp(-0.03 * t), np.full(t.size, 0.6)), 1000, None))
+# 2 same with a streamer (max dBx 0.6): "decayed" has no dBx condition (frozen mean-line streamer, Will 2026-12-07)
+cases.append(("exp decay rate 0.03, dBx 0.6, t_end 300 and 1000", sr(10 * np.exp(-0.03 * t), np.full(t.size, 0.6)),
+              [300, 1000], "decayed"))
 # 3 slow decay 0.004 (E/E0 = 0.13 at 500): not decayed; decaying at t_end = 500 (noise sigma 0.3, tau 10; fit 50..500)
 cases.append(("slow decay rate 0.004 + red noise, t_end 500", sr(10 * np.exp(-0.004 * t + red(t.size)), lowb), 500,
               "decaying"))
 # 4 stationary red noise: none (at every t_end 500..1000 in steps of 100)
 stat = sr(10 * np.exp(red(t.size)), lowb)
 cases.append(("stationary red noise, t_end 500..1000", stat, [500, 600, 700, 800, 900, 1000], None))
-# 5 decay to 1e-3 but max dBx 0.55 once inside the 200-window: not decayed; decaying window also sees it
+# 5 decay to 1e-3 with max dBx 0.55 once inside the 200-window: decayed (no dBx condition in "decayed")
 b = lowb.copy()
 b[250] = 0.55
-cases.append(("exp decay, one dBx = 0.55 at t = 250, t_end 300", sr(10 * np.exp(-0.03 * t), b), 300, None))
+cases.append(("exp decay, one dBx = 0.55 at t = 250, t_end 300", sr(10 * np.exp(-0.03 * t), b), 300, "decayed"))
+# 5b same series and dBx spike, "decaying" (dBx guard kept): with "decayed" switched off it is NOT "decaying"
+#   (checked below with DECAY_FRAC = 0)
 # 6 decay below 1e-3 E(50) by t = 100, then rising (slope > 0 over the whole last-200 window): not decayed
 e6 = 10 * np.exp(-0.2 * t)
 e6[t > 100] = e6[t == 100] * np.exp(0.001 * (t[t > 100] - 100))
@@ -88,7 +92,14 @@ pers = [("exp decay rate 0.03 (decayed)", cases[0][1], (300, "decayed"), (300, "
         ("slow decay 0.004 + red noise", cases[2][1], (500, "decaying"), (600, "decaying")),
         ("fast drop x1e-4, then rate 0.01", sr(e7, lowb), (500, "decaying"), (600, "decaying")),
         ("transient dip (rate 0.02 over 400..500, back by 550)", sr(dip, lowb), (500, "decaying"), (None, None)),
-        ("stationary red noise", stat, (None, None), (None, None))]
+        ("stationary red noise", stat, (None, None), (None, None)),
+        # fossil streamer (Will 2026-12-07): dBx = 3.7 throughout (line member), E_turb = 200 exp(-0.03 t): ratio
+        #   E(t)/E(50) < 1e-3 from t = 280.3, so "decayed" at the first check >= DECAY_T_MIN = 300; with rate 0.01
+        #   the ratio first holds at t = 740.8 -> first check 800
+        ("fossil streamer dBx 3.7, E 200 exp(-0.03 t)", sr(200 * np.exp(-0.03 * t), np.full(t.size, 3.7)),
+         (300, "decayed"), (300, "decayed")),
+        ("fossil streamer dBx 3.7, E 200 exp(-0.01 t)", sr(200 * np.exp(-0.01 * t), np.full(t.size, 3.7)),
+         (800, "decayed"), (800, "decayed"))]
 for name, s_, want1, want2 in pers:
     got1 = next(((c, w) for c in checks for w in [C.decay_verdict(s_, c)[0]] if w), (None, None))
     got2, pend = (None, None), []
@@ -102,6 +113,19 @@ for name, s_, want1, want2 in pers:
     nfail += not ok
     print(f"{'PASS' if ok else 'FAIL'} persistence, {name}: single check {got1}, two consecutive {got2} "
           f"(want {want1}, {want2}); pending at {pend}")
+# the dBx guard stays in "decaying": with "decayed" switched off (DECAY_FRAC 0), case 5's series (dBx 0.55 at t = 250,
+#   inside the fit window [50, 500]) is not "decaying" at t_end 500 (with dBx 0.2 it is), and the fossil streamer
+#   series (dBx 3.7) is never "decaying"
+keep = C.DECAY_FRAC
+C.DECAY_FRAC = 0.0
+g5 = C.decay_verdict(sr(10 * np.exp(-0.03 * t), b), 500)[0]
+gf = [C.decay_verdict(sr(200 * np.exp(-0.01 * t), np.full(t.size, 3.7)), x)[0] for x in (500, 700, 1000)]
+g5c = C.decay_verdict(sr(10 * np.exp(-0.03 * t), lowb), 500)[0]
+C.DECAY_FRAC = keep
+ok = g5 is None and gf == [None] * 3 and g5c == "decaying"
+nfail += not ok
+print(f"{'PASS' if ok else 'FAIL'} dBx guard kept in 'decaying' (decayed off): dBx 0.55 at t = 250 -> {g5} at 500 "
+      f"(same series with dBx 0.2: {g5c}); dBx 3.7, rate 0.01 -> {gf} at 500 / 700 / 1000")
 # check_times: SEG_OK end times of the validated segments, in segment order (unfinished segments skipped)
 import tempfile  # noqa: E402
 with tempfile.TemporaryDirectory() as d:
