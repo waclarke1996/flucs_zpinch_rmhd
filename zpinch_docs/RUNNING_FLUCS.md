@@ -192,7 +192,10 @@ $PY $C workers ROOT --workers h200:2,a100:1 [--camp PATH]    # worker folders; p
   `line` for line members. After FINAL: `outcome` = {verdict saturated | decayed | decaying | not saturated (cap) |
   runaway, t_end, t_decay (+ rate), window, Q_over_QMHD [mean, err], dbx_max [mean, err] (max_y dBx), n =
   round(<max_y dBx>), frac_near_n (|max_y dBx - n| < 0.25), trend500, e_turb0, t_ref, e_turb_ref, e_turb_end, dbx_end,
-  fossil_streamer}.
+  fossil_streamer, fossil_hold (decayed), streamer_trend}. streamer_trend (no rule uses it): slope / block-bootstrap
+  sigma of ln |dBx_ky1|^2 (line_y coefficient |ky Psi_1|^2) and its mean over the statistics window ("stat") and the
+  last 500 ("last"): near the edge streamer and turbulence decay together on ~1e4 R/vA (curvy3d kP 0.8, kb 0.0063),
+  far beyond the cap, so such members end "saturated" or "cap"; the trend shows slow decays in point.json.
 - E_turb = E (energy diagnostic, output.0d) - E_line (k_x = k_z = 0 line from zp_profiles line_y, output.1d);
   max_y dBx from line_y (mean_profiles). Decay checks after every segment (chain_run.sh -> `campaign.py check-decay`):
   reference energy E_turb(T_REF = 50) (after the fast initial adjustment; an E_ref kick loses ~96 % of E to
@@ -201,7 +204,12 @@ $PY $C workers ROOT --workers h200:2,a100:1 [--camp PATH]    # worker folders; p
     condition (2026-12-07): the mean line (k_x = k_z = 0) has k_par = 0 and hyperviscous damping ~4e-11 at k_y = 1, so a
     streamer stays frozen when the turbulence dies (line members, <max_y dBx> ~3.7, and kick + streamer runs could
     never be "decayed"). outcome records dbx_end (max_y dBx at the last record) and fossil_streamer (decayed and
-    dbx_end >= 0.5);
+    dbx_end >= 0.5). Fossil hold (2026-12-08, FOSSIL_HOLD = 300): a streamer without turbulence is not stationary
+    (d upar/dt contains kb kP dBx) and the turbulence may return, so if max_y dBx >= 0.5 at the current record,
+    "decayed" fires only if the decayed condition (slope < 0, ratio < 1e-3) also held at the last record at or before
+    t - 300 (recomputed, no state). EARLY_STOP then reads "... decayed t=T fossil_hold=300 also_decayed_at=T-300";
+    outcome.fossil_hold = {hold, applied, t_also_decayed}. A frozen streamer with E_turb = 200 exp(-0.03 t) is
+    decayed at 600 (300 without the streamer), with rate 0.01 at 1100; a revival (E_turb back by 450) never;
   * decaying: t >= 500; over [max(t - 500, 50), t]: slope of ln E_turb < 0 at > 3 sigma, rate -slope >= ln 2 / 500
     (DECAYING_MIN_RATE) and max_y dBx < 0.5 throughout; sigma = moving-block bootstrap of the OLS residuals (blocks
     50 R/vA, 2000 resamples, fixed seed). Calibration (subcrit_t3_rules.py): sigma_boot is 13-32 % low on synthetic

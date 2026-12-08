@@ -3,7 +3,8 @@
 Subcritical tooling, test 3 (rules part, CPU): campaign.decay_verdict / log_trend / _cap_may_advance on synthetic
 E_turb(t), max_y dBx(t) series with known answers (module thresholds, no test overrides; reference E_turb(T_REF),
 block-bootstrap trend sigma, DECAYING_MIN_RATE = ln 2 / 500, "decaying" only at two consecutive checks; "decayed"
-without a max_y dBx condition, the dBx guard kept in "decaying").
+without a max_y dBx condition but with the fossil hold (streamer at the current record: decayed also at t - 300), the
+dBx guard kept in "decaying").
 Copy: flucs/zpinch_tools/subcrit/subcrit_t3_rules.py.   Usage: python subcrit_t3_rules.py [CAMPAIGN_PY]
 """
 import importlib.util
@@ -31,8 +32,8 @@ def red(n, tau=10.0, sig=0.3):
     return x
 
 
-def sr(e, dbx):
-    return dict(t=t, E_turb=e, dbx=dbx, e_turb0=float(e[0]))
+def sr(e, dbx, tt=None):
+    return dict(t=t if tt is None else tt, E_turb=e, dbx=dbx, e_turb0=float(e[0]))
 
 
 hdr = f"campaign.py {path}; T_REF {C.T_REF:g}, DECAYING_MIN_RATE {C.DECAYING_MIN_RATE:.4e}, BOOT_BLOCK {C.BOOT_BLOCK:g}"
@@ -43,16 +44,20 @@ cases = []
 lowb = np.full(t.size, 0.2)
 # 1 fast exponential decay (E/E(50) = 5.5e-4 at t = 300): decayed at the first check, t_end = 300
 cases.append(("exp decay rate 0.03, dBx 0.2, t_end 300", sr(10 * np.exp(-0.03 * t), lowb), 300, "decayed"))
-# 2 same with a streamer (max dBx 0.6): "decayed" has no dBx condition (frozen mean-line streamer, Will 2026-12-07)
-cases.append(("exp decay rate 0.03, dBx 0.6, t_end 300 and 1000", sr(10 * np.exp(-0.03 * t), np.full(t.size, 0.6)),
-              [300, 1000], "decayed"))
+# 2 same with a streamer (max dBx 0.6): "decayed" has no dBx condition (frozen mean-line streamer, Will 2026-12-07),
+#   but the fossil hold (2026-12-08) needs the decayed condition also at t_end - 300: none at 300 (t = 0: no), decayed
+#   at 1000 (t = 700: yes)
+e2 = sr(10 * np.exp(-0.03 * t), np.full(t.size, 0.6))
+cases.append(("exp decay rate 0.03, dBx 0.6, t_end 300 (fossil hold: not decayed at t = 0)", e2, 300, None))
+cases.append(("exp decay rate 0.03, dBx 0.6, t_end 1000 (fossil hold: decayed at t = 700)", e2, 1000, "decayed"))
 # 3 slow decay 0.004 (E/E0 = 0.13 at 500): not decayed; decaying at t_end = 500 (noise sigma 0.3, tau 10; fit 50..500)
-cases.append(("slow decay rate 0.004 + red noise, t_end 500", sr(10 * np.exp(-0.004 * t + red(t.size)), lowb), 500,
-              "decaying"))
+slow = sr(10 * np.exp(-0.004 * t + red(t.size)), lowb)
+cases.append(("slow decay rate 0.004 + red noise, t_end 500", slow, 500, "decaying"))
 # 4 stationary red noise: none (at every t_end 500..1000 in steps of 100)
 stat = sr(10 * np.exp(red(t.size)), lowb)
 cases.append(("stationary red noise, t_end 500..1000", stat, [500, 600, 700, 800, 900, 1000], None))
-# 5 decay to 1e-3 with max dBx 0.55 once inside the 200-window: decayed (no dBx condition in "decayed")
+# 5 decay to 1e-3 with max dBx 0.55 once inside the 200-window: decayed (no dBx condition in "decayed"; dBx 0.2 at the
+#   current record: no fossil hold)
 b = lowb.copy()
 b[250] = 0.55
 cases.append(("exp decay, one dBx = 0.55 at t = 250, t_end 300", sr(10 * np.exp(-0.03 * t), b), 300, "decayed"))
@@ -88,26 +93,42 @@ for name, s, tends, want in cases:
 dip = 10 * np.exp(np.where(t < 400, 0, np.where(t < 500, -0.02 * (t - 400), -2 + 0.04 * np.clip(t - 500, 0, 50)))
                   + 0.02 * rng.normal(size=t.size))
 checks = list(range(100, 1001, 100))
+tl = np.arange(0.0, 1301.0, 1.0)
+lr = np.where(t <= 350, np.log(200) - 0.03 * t, np.log(200) - 10.5 + 10.5 * np.clip(t - 350, 0, 100) / 100)
+rev = np.exp(lr + np.where(t > 450, red(t.size), 0.0))
 pers = [("exp decay rate 0.03 (decayed)", cases[0][1], (300, "decayed"), (300, "decayed")),
-        ("slow decay 0.004 + red noise", cases[2][1], (500, "decaying"), (600, "decaying")),
+        ("slow decay 0.004 + red noise", slow, (500, "decaying"), (600, "decaying")),
         ("fast drop x1e-4, then rate 0.01", sr(e7, lowb), (500, "decaying"), (600, "decaying")),
         ("transient dip (rate 0.02 over 400..500, back by 550)", sr(dip, lowb), (500, "decaying"), (None, None)),
         ("stationary red noise", stat, (None, None), (None, None)),
-        # fossil streamer (Will 2026-12-07): dBx = 3.7 throughout (line member), E_turb = 200 exp(-0.03 t): ratio
-        #   E(t)/E(50) < 1e-3 from t = 280.3, so "decayed" at the first check >= DECAY_T_MIN = 300; with rate 0.01
-        #   the ratio first holds at t = 740.8 -> first check 800
-        ("fossil streamer dBx 3.7, E 200 exp(-0.03 t)", sr(200 * np.exp(-0.03 * t), np.full(t.size, 3.7)),
+        # frozen streamer (Will 2026-12-07/08): dBx = 3.7 throughout (line member), E_turb = 200 exp(-0.03 t): the
+        #   decayed condition holds from t = 280.3 (ratio E(t)/E(50) < 1e-3); fossil hold 300 -> first check whose
+        #   t - 300 >= 280.3: 600; rate 0.01: condition from t = 740.8 -> 1100. Without the streamer (dBx 0.2): 300, 800
+        #   (grid and checks to 1300 for these four). Without the streamer the rate-0.01 series is "decaying" first
+        #   (500 single, 600 with persistence: rate 0.01 >= ln 2 / 500)
+        ("frozen streamer dBx 3.7, E 200 exp(-0.03 t)", sr(200 * np.exp(-0.03 * tl), np.full(tl.size, 3.7), tl),
+         (600, "decayed"), (600, "decayed")),
+        ("frozen streamer dBx 3.7, E 200 exp(-0.01 t)", sr(200 * np.exp(-0.01 * tl), np.full(tl.size, 3.7), tl),
+         (1100, "decayed"), (1100, "decayed")),
+        ("no streamer (dBx 0.2), E 200 exp(-0.03 t)", sr(200 * np.exp(-0.03 * tl), np.full(tl.size, 0.2), tl),
          (300, "decayed"), (300, "decayed")),
-        ("fossil streamer dBx 3.7, E 200 exp(-0.01 t)", sr(200 * np.exp(-0.01 * t), np.full(t.size, 3.7)),
-         (800, "decayed"), (800, "decayed"))]
+        ("no streamer (dBx 0.2), E 200 exp(-0.01 t)", sr(200 * np.exp(-0.01 * tl), np.full(tl.size, 0.2), tl),
+         (500, "decaying"), (600, "decaying")),
+        # revival: dBx 3.7 throughout; E_turb = 200 exp(-0.03 t) down to t = 350 (below 1e-3 E(50) from 280), back up
+        #   (log-linear) to 200 by 450, then stationary noise: the decayed condition holds at 300 only -> never
+        #   "decayed" with the hold; without the streamer (dBx 0.2) the same series is "decayed" at 300
+        ("revival with streamer dBx 3.7 (down to t = 350, back by 450)", sr(rev, np.full(t.size, 3.7)), (None, None),
+         (None, None)),
+        ("revival without streamer (dBx 0.2)", sr(rev, lowb), (300, "decayed"), (300, "decayed"))]
 for name, s_, want1, want2 in pers:
-    got1 = next(((c, w) for c in checks for w in [C.decay_verdict(s_, c)[0]] if w), (None, None))
+    cks = [c for c in range(100, int(s_["t"][-1]) + 1, 100)]
+    got1 = next(((c, w) for c in cks for w in [C.decay_verdict(s_, c)[0]] if w), (None, None))
     got2, pend = (None, None), []
-    for i in range(len(checks)):
-        w, inf = C.decay_verdict_checked(s_, checks[:i + 1])
-        pend += [checks[i]] if inf.get("decaying_pending") else []
+    for i in range(len(cks)):
+        w, inf = C.decay_verdict_checked(s_, cks[:i + 1])
+        pend += [cks[i]] if inf.get("decaying_pending") else []
         if w:
-            got2 = (checks[i], w)
+            got2 = (cks[i], w)
             break
     ok = got1 == want1 and got2 == want2
     nfail += not ok
@@ -138,14 +159,24 @@ nfail += ct != [100.0, 200.0]
 print(f"{'PASS' if ct == [100.0, 200.0] else 'FAIL'} check_times from SEG_OK: {ct}")
 
 # DECAYING_MIN_RATE: default ln 2 / 500; with it a smooth 1e-4 drift is not "decaying", 0.004 is; with 0 it would be
-ok = abs(C.DECAYING_MIN_RATE - np.log(2) / 500) < 1e-15 and abs(C.T_REF - 50.0) < 1e-12 and C.BOOT_BLOCK >= 50.0
+ok = abs(C.DECAYING_MIN_RATE - np.log(2) / 500) < 1e-15 and abs(C.T_REF - 50.0) < 1e-12 and C.BOOT_BLOCK >= 50.0 \
+    and C.FOSSIL_HOLD == 300.0
 nfail += not ok
 print(f"{'PASS' if ok else 'FAIL'} defaults: DECAYING_MIN_RATE = ln 2 / 500 = {C.DECAYING_MIN_RATE:.6e}, "
-      f"T_REF = {C.T_REF:g}, BOOT_BLOCK = {C.BOOT_BLOCK:g} R/vA")
+      f"T_REF = {C.T_REF:g}, BOOT_BLOCK = {C.BOOT_BLOCK:g} R/vA, FOSSIL_HOLD = {C.FOSSIL_HOLD:g} R/vA")
+# fossil hold bookkeeping (EARLY_STOP text): passed at 600 (also decayed at 300); blocked at 500 (not at 200)
+_, ih = C.decay_verdict(sr(200 * np.exp(-0.03 * t), np.full(t.size, 3.7)), 600)
+_, ib = C.decay_verdict(sr(200 * np.exp(-0.03 * t), np.full(t.size, 3.7)), 500)
+txt = C.hold_text(ih)
+ok = ih.get("hold_ok") is True and ih.get("t_hold") == 300.0 and txt == " fossil_hold=300 also_decayed_at=300" \
+    and ib.get("hold_ok") is False and ib.get("t_hold") == 200.0 and C.hold_text(ib) == ""
+nfail += not ok
+print(f"{'PASS' if ok else 'FAIL'} fossil hold record: at 600 hold_ok {ih.get('hold_ok')} t_hold {ih.get('t_hold')} "
+      f"EARLY_STOP suffix {txt!r}; at 500 hold_ok {ib.get('hold_ok')} t_hold {ib.get('t_hold')}")
 default_rate = C.DECAYING_MIN_RATE
 smooth = sr(np.exp(-1e-4 * t + 0.01 * red(t.size)), lowb)
 for rate, s_, want in ((0.0, smooth, "decaying"), (np.log(2) / 500, smooth, None),
-                       (np.log(2) / 500, cases[2][1], "decaying")):
+                       (np.log(2) / 500, slow, "decaying")):
     C.DECAYING_MIN_RATE = rate
     got, info = C.decay_verdict(s_, 500)
     nfail += got != want

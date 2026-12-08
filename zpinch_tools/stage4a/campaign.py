@@ -115,7 +115,13 @@ T_REF = 50.0
 #   (k_x = k_z = 0) has k_par = 0 and hyperviscous damping ~4e-11 at k_y = 1, so a streamer stays frozen when the
 #   turbulence dies (line members <max_y dBx> ~3.7, kick + streamer runs could otherwise never be "decayed");
 #   outcome() records dbx_end and fossil_streamer instead. DBX_MAX stays in "decaying" and in _cap_may_advance.
+#   Fossil hold (Will 2026-12-08, insurance): a streamer without turbulence is not stationary (d upar/dt contains
+#   kb kP dBx) and the turbulence may come back, so if max_y dBx >= DBX_MAX at the current record, "decayed" fires only
+#   if the decayed condition (slope < 0 over the 200 before, E_turb < DECAY_FRAC x E_turb(T_REF)) also held at the
+#   last record at or before t_end - FOSSIL_HOLD (recomputed from the same data, no stored state; not held there,
+#   e.g. before the start -> no "decayed"). Without a streamer at the current record: unchanged.
 DECAY_T_MIN, DECAY_WIN, DECAY_FRAC = 300.0, 200.0, 1e-3
+FOSSIL_HOLD = 300.0
 # "decaying" (Will 2026-12-06): t_end >= DECAYING_T_MIN; over [max(t_end - DECAYING_WIN, T_REF), t_end] (the fit never
 #   includes the initial adjustment before T_REF): slope of ln E_turb < 0 at more than DECAYING_NSIG sigma, fitted
 #   rate -slope >= DECAYING_MIN_RATE, and max_y dBx < DBX_MAX at every record. sigma: moving-block bootstrap of the
@@ -146,7 +152,7 @@ STREAMER_TOL = 0.25                                  # outcome: fraction of time
 BISECT_DEPTH = 2                                     # bisection levels in log kappa_beta at a line's edge
 DONOR_STATE = "donor_state.nc"                       # copy of the donor's final validated state in the run folder
 # tiny-grid tests only: CAMPAIGN_TEST_DECAY="DECAY_T_MIN,DECAY_WIN,DECAYING_T_MIN,DECAYING_WIN,T_INIT,T_STAT,
-#   T_STAT_MAX,EXT,T_STAT_MIN[,T_REF[,BOOT_BLOCK]]"; CAMPAIGN_TEST_FORCE_DECAY="run_id,run_id": check-decay reports
+#   T_STAT_MAX,EXT,T_STAT_MIN[,T_REF[,BOOT_BLOCK[,FOSSIL_HOLD]]]"; CAMPAIGN_TEST_FORCE_DECAY="run_id,run_id": check-decay reports
 #   "decayed" for those runs at their first check (to test the line logic deterministically)
 if os.environ.get("CAMPAIGN_TEST_DECAY"):
     _v = [float(x) for x in os.environ["CAMPAIGN_TEST_DECAY"].split(",")]
@@ -157,6 +163,8 @@ if os.environ.get("CAMPAIGN_TEST_DECAY"):
         T_REF = _v[9]
     if len(_v) > 10:
         BOOT_BLOCK = _v[10]
+    if len(_v) > 11:
+        FOSSIL_HOLD = _v[11]
 
 
 def grid_points():
@@ -458,7 +466,8 @@ def subcrit_series(run, cfg):
         k_x = k_z = 0 from zp_profiles line_y (all four fields, every k_y > 0 of the line):
         E_line = sum_{k_y > 0} [k_y^2 (|Phi|^2 + |Psi|^2) + c |dBpar|^2 + |upar|^2]   (w = 2 times the 1/2).
       dbx = max_y dBx(y), dBx = -d_y Psibar from line_y (reader mean_profiles, on the run's ny).
-    Returns dict t, E, E_line, E_turb, dbx, e_turb0 (= E_turb at the first record, t = 0 for kicks and
+    dbx1sq = |dBx_{ky=1}|^2 = |ky Psi_{ky=1}|^2 of the line_y coefficient (real-space amplitude 2 |.|).
+    Returns dict t, E, E_line, E_turb, dbx, dbx1sq, e_turb0 (= E_turb at the first record, t = 0 for kicks and
     continuations), e_turb_ref (= E_turb at t = T_REF, the decay rules' reference; None before T_REF), and
     (t0d, q) = Q/Q_MHD at the 0d times.
     """
@@ -482,7 +491,9 @@ def subcrit_series(run, cfg):
     e_at = np.interp(t1, t0, e0)
     e_turb = e_at - e_line
     dbx = np.asarray(mp["dBx_y"])[o].max(axis=1)
-    return dict(t=t1, E=e_at, E_line=e_line, E_turb=e_turb, dbx=dbx, e_turb0=float(e_turb[0]),
+    i1 = int(np.argmin(np.abs(ky - 1.0)))
+    dbx1sq = np.abs(ky[i1] * L[:, 1, i1]) ** 2          # |dBx_{ky=1}|^2, line_y coefficient (dBx = -i ky Psi)
+    return dict(t=t1, E=e_at, E_line=e_line, E_turb=e_turb, dbx=dbx, dbx1sq=dbx1sq, e_turb0=float(e_turb[0]),
                 e_turb_ref=e_turb_ref(t1, e_turb), t0d=t0, q=q)
 
 
@@ -524,6 +535,21 @@ def log_trend(t, y, block=None, nboot=None, seed=None):
     return slope, float(np.std(slope + res[idx] @ tc / stt, ddof=1))
 
 
+def _decayed_cond(t, e, t_end, eref):
+    """(holds, slope, ratio) of the "decayed" condition at the last record t_end of (t, e): slope of ln E_turb over
+    [t_end - DECAY_WIN, t_end] < 0 and E_turb(t_end) < DECAY_FRAC x eref (no time or dBx condition)."""
+    w = t >= t_end - DECAY_WIN - 1e-9
+    slope = float(np.polyfit(t[w], np.log(np.maximum(e[w], 1e-300)), 1)[0]) if w.sum() >= 2 else np.nan
+    ratio = float(e[-1] / eref) if eref else np.nan
+    return bool(slope < 0 and ratio < DECAY_FRAC), slope, ratio
+
+
+def hold_text(info):
+    """EARLY_STOP suffix of a "decayed" verdict that passed the fossil hold ('' otherwise)."""
+    return (f" fossil_hold={info['fossil_hold']:g} also_decayed_at={info['t_hold']:g}"
+            if info.get("hold_ok") else "")
+
+
 def decay_verdict(sr, t_end=None):
     """
     ("decayed" | "decaying" | None, info dict) for the series sr (subcrit_series) up to t_end (default: last
@@ -536,12 +562,18 @@ def decay_verdict(sr, t_end=None):
     eref = e_turb_ref(t, e)
     info = dict(t_end=t_end, e_turb0=sr["e_turb0"], t_ref=T_REF, e_turb_ref=eref, e_turb_end=float(e[-1]))
     if t_end >= DECAY_T_MIN - 1e-9:
+        ok, slope, ratio = _decayed_cond(t, e, t_end, eref)
         w = t >= t_end - DECAY_WIN - 1e-9
-        slope = np.polyfit(t[w], np.log(np.maximum(e[w], 1e-300)), 1)[0] if w.sum() >= 2 else np.nan
-        ratio = e[-1] / eref if eref else np.nan
-        info.update(decay_slope=float(slope), decay_dbx_max=float(dbx[w].max()), decay_ratio=float(ratio))
-        if slope < 0 and ratio < DECAY_FRAC:
+        info.update(decay_slope=slope, decay_dbx_max=float(dbx[w].max()), decay_ratio=ratio)
+        if ok and dbx[-1] < DBX_MAX:
             return "decayed", info
+        if ok:                             # streamer at the current record: fossil hold
+            k = t <= t_end - FOSSIL_HOLD + 1e-6
+            th = float(t[k][-1]) if k.any() else None
+            held = th is not None and _decayed_cond(t[k], e[k], th, eref)[0]
+            info.update(fossil_hold=FOSSIL_HOLD, t_hold=th, hold_ok=bool(held))
+            if held:
+                return "decayed", info
     if t_end >= DECAYING_T_MIN - 1e-9:
         w = t >= max(t_end - DECAYING_WIN, T_REF) - 1e-9
         slope, sig = log_trend(t[w], e[w])
@@ -602,6 +634,8 @@ def check_decay(a):
     msg = (f"t={info['t_end']:g} E_turb/E_turb(t={T_REF:g}) {info.get('decay_ratio', np.nan):.3e} "
            f"slope200 {info.get('decay_slope', np.nan):.3e} max dBx {info.get('decay_dbx_max', np.nan):.3f}"
            + (f" slope500 {info['trend_slope']:.3e} +- {info['trend_sigma']:.3e}" if "trend_slope" in info else "")
+           + (f" decayed condition holds but fossil hold not passed (streamer; not decayed at "
+              f"t={info['t_hold']})" if info.get("fossil_hold") and not info.get("hold_ok") else "")
            + (f" decaying at this check only (previous check t={info['t_prev_check']}: "
               f"{info['decaying_prev'] or 'none'}): needs two consecutive" if info.get("decaying_pending") else ""))
     with open(os.path.join(run, "assess.log"), "a") as fh:
@@ -611,7 +645,8 @@ def check_decay(a):
         print(f"{cfg['run_id']}: no decay ({msg})")
         return
     reason = f"{done[-1]} {what} t={info['t_end']:g}" + (f" rate={info['rate']:.4e}" if "rate" in info and
-                                                          not forced else "") + (" (TEST: forced)" if forced else "")
+                                                          not forced else "") + (hold_text(info) if not forced else "") \
+        + (" (TEST: forced)" if forced else "")
     with open(os.path.join(run, "EARLY_STOP.tmp"), "w") as fh:
         fh.write(reason + "\n")
     os.replace(os.path.join(run, "EARLY_STOP.tmp"), os.path.join(run, "EARLY_STOP"))
@@ -628,7 +663,11 @@ def outcome(run, cfg, verdict, t_s=None, extra=None):
     sigma) of ln E_turb (log_trend: block bootstrap) and mean / max of max_y dBx over [max(t_end - DECAYING_WIN,
     T_REF), t_end] (used by line-advance for a "not saturated (cap)" member), e_turb0 = E_turb(0), e_turb_ref =
     E_turb(T_REF) (the decay rules' reference), t_ref = T_REF, dbx_end = max_y dBx at the last record and
-    fossil_streamer = (verdict "decayed" and dbx_end >= DBX_MAX: a frozen mean-line streamer left by dead turbulence).
+    fossil_streamer = (verdict "decayed" and dbx_end >= DBX_MAX: a frozen mean-line streamer left by dead turbulence);
+    for "decayed": fossil_hold = {hold FOSSIL_HOLD, applied (the hold was required: streamer at the decay check),
+    t_also_decayed (the earlier record where the decayed condition also held)}; streamer_trend (no rule uses it) =
+    slope and block-bootstrap sigma (log_trend) of ln |dBx_ky1|^2 (line_y coefficient) and its mean, over the
+    statistics window ("stat") and over [max(t_end - DECAYING_WIN, T_REF), t_end] ("last").
     """
     _imports()
     import two_state as ts
@@ -644,6 +683,9 @@ def outcome(run, cfg, verdict, t_s=None, extra=None):
         out["t_decay"] = float(tok["t"]) if "t" in tok else t_end
         if "rate" in tok:
             out["rate"] = float(tok["rate"])
+        if verdict == "decayed":
+            out["fossil_hold"] = dict(hold=FOSSIL_HOLD, applied="fossil_hold" in tok,
+                                      t_also_decayed=float(tok["also_decayed_at"]) if "also_decayed_at" in tok else None)
         w0 = max(min(T_REF, t_end), t_end - DECAYING_WIN)
     else:
         w0 = t_s if t_s is not None else max(cfg.get("subcrit", {}).get("t_stat_min", 0.0), t_end - DECAYING_WIN)
@@ -660,6 +702,13 @@ def outcome(run, cfg, verdict, t_s=None, extra=None):
     slope, sig = log_trend(sr["t"][w], sr["E_turb"][w])
     out["trend500"] = dict(slope=slope, sigma=sig, dbx_mean=float(sr["dbx"][w].mean()),
                            dbx_max=float(sr["dbx"][w].max()))
+
+    def _st(m):
+        sl, sg = log_trend(sr["t"][m], sr["dbx1sq"][m])
+        return dict(window=[float(sr["t"][m][0]), t_end], slope=sl, sigma=sg, mean=float(sr["dbx1sq"][m].mean()))
+    out["streamer_trend"] = dict(stat=_st(sr["t"] >= w0 - 1e-9), last=_st(w),
+                                 definition="slope (per R/vA) and block-bootstrap sigma of ln |dBx_ky1|^2 and its mean "
+                                            "(|ky Psi_ky1|^2, line_y coefficient; real-space amplitude 2 |.|)")
     if extra:
         out.update(extra)
     return out
@@ -705,7 +754,7 @@ def assess(a):
         what, dinfo = decay_verdict_checked(subcrit_series(run, cfg), check_times(run))
         if what:
             reason = f"{done[-1]} {what} t={dinfo['t_end']:g}" + (f" rate={dinfo['rate']:.4e}" if "rate" in dinfo
-                                                                   else "")
+                                                                   else "") + hold_text(dinfo)
             if getattr(a, "apply", False):
                 with open(os.path.join(run, "EARLY_STOP.tmp"), "w") as fh:
                     fh.write(reason + " (assess)\n")
