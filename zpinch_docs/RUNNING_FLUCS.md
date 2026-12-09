@@ -159,3 +159,79 @@ $PY $C plan                                               # campaign_plan.txt (G
 - Run `bash ~/flucs_work/flucs/zpinch_tools/sync.sh` before every commit (copies docs -> flucs/zpinch_docs/, scripts and
   verification texts from runs/ -> flucs/zpinch_tools/<same path>; never moves; refuses .nc/.png/run logs/> 1 MB).
   New scripts must be added to its TOOLS list.
+
+## 9. Subcritical tooling (flucs branch subcrit-tools; tasks/subcritical_tooling_claude_code_task.md)
+Solver (ZPinchFourier):
+```
+[init]  method = "kick"; energy = E; kperp_max = 3.0; kz_max = 2.0; partition = [0.25, 0.25, 0.25, 0.25]
+        rand_seed = 257; streamer_amp = 0.0; streamer_upar_ratio = 0.0
+[restart]  scale_fields = [s_Phi, s_Psi, s_dBpar, s_upar]     # default [1, 1, 1, 1]; applied after reading the state
+```
+- kick: solved modes with 0 < k_perp <= kperp_max, |k_z| <= kz_max, the mean line k_x = k_z = 0 excluded; random phases;
+  equal ENERGY per mode in each field (|Phi_k|, |Psi_k| ~ 1/k_perp, |dBpar_k|, |upar_k| flat); k_y = 0 plane exactly
+  Hermitian; each field rescaled to partition[i] x E (energy-diagnostic E: w = 2 for k_y > 0, c = 1 + 1/kb on dBpar).
+  Streamer seed (added on top): Psi(k_y = 1) = A/2 (dBx = -d_y Psibar = A sin y), upar(k_y = 1) = -i R A/2 (upar = R dBx).
+- Every restart logs the per-field energies of the state as read (after mode copy onto the new grid):
+  "Restart state: E parts ..." or "Restart scale_fields = [...]: E parts ... -> ...".
+Campaign (zpinch_tools/stage4a/campaign.py; all new behaviour keyed on point.json "ic" / "mode": "subcrit" / "line"):
+```
+C=campaign.py; $PY $C e-ref runs/prod4/P04B09-T2-k8            # <E>, <E_turb> over the statistics window (E_ref)
+$PY $C make ROOT/K-P04B05-E1-T1 --kP 0.8 --kb 0.2 --tier T1 --mode subcrit --ic kick --kick-energy E --auto-extend --enqueue
+$PY $C make ROOT/KS-P04B05-T1 ... --ic kick+streamer --kick-energy E [--streamer 1.2,9]
+$PY $C make ROOT/S-... ... --ic scaled --donor RUN --scale 1,1,0.5,0.5     (or --ic continuation --donor RUN)
+$PY $C line-make ROOT L04 --kP 0.8 --donor runs/prod4/P04B09-T2-k8 --kb-list 0.5657,0.4,... --tier T1
+$PY $C workers ROOT --workers h200:2,a100:1 [--camp PATH]    # worker folders; prints the queue.sh commands
+```
+- `--donor RUN`: copies RUN's final validated state (last SEG_OK segment) to RUN_NEW/donor_state.nc; the first segment
+  has restart_from = "../donor_state.nc", reset_time = true (time from 0) and scale_fields if --scale. chain_run.sh
+  validates a donor start without the grid check (T2 donor -> T1: FLUCS copies the common modes, ~0.4 % of E lost).
+- point.json `ic` = {type, kick options, donor {run_id, run, state_src, t_state, final, parameters}, scale_fields};
+  `mode` "subcrit", `decay_check` true, `subcrit` = {t_init 1500, t_stat 1000, t_stat_max 4000, ext 500, t_stat_min
+  500 (kicks) / 300 (continuation)}; `e_ref` = {value 238.4293, error, run P04B09-T2-k8, window [120, 1700], e_turb,
+  definition} (campaign.E_REF: <E> over the reference run's statistics window; kicks also record ic.kick.energy_over_e_ref);
+  `line` for line members. After FINAL: `outcome` = {verdict saturated | decayed | decaying | not saturated (cap) |
+  runaway, t_end, t_decay (+ rate), window, Q_over_QMHD [mean, err], dbx_max [mean, err] (max_y dBx), n =
+  round(<max_y dBx>), frac_near_n (|max_y dBx - n| < 0.25), trend500, e_turb0, t_ref, e_turb_ref, e_turb_end, dbx_end,
+  fossil_streamer, fossil_hold (decayed), streamer_trend}. streamer_trend (no rule uses it): slope / block-bootstrap
+  sigma of ln |dBx_ky1|^2 (line_y coefficient |ky Psi_1|^2) and its mean over the statistics window ("stat") and the
+  last 500 ("last"): near the edge streamer and turbulence decay together on ~1e4 R/vA (curvy3d kP 0.8, kb 0.0063),
+  far beyond the cap, so such members end "saturated" or "cap"; the trend shows slow decays in point.json.
+- E_turb = E (energy diagnostic, output.0d) - E_line (k_x = k_z = 0 line from zp_profiles line_y, output.1d);
+  max_y dBx from line_y (mean_profiles). Decay checks after every segment (chain_run.sh -> `campaign.py check-decay`):
+  reference energy E_turb(T_REF = 50) (after the fast initial adjustment; an E_ref kick loses ~96 % of E to
+  hyperdissipation within 5 R/vA: runs/review/subcrit_kick_budget.txt);
+  * decayed: t >= 300; over the last 200: slope of ln E_turb < 0 and E_turb(t) < 1e-3 E_turb(50). No max_y dBx
+    condition (2026-12-07): the mean line (k_x = k_z = 0) has k_par = 0 and hyperviscous damping ~4e-11 at k_y = 1, so a
+    streamer stays frozen when the turbulence dies (line members, <max_y dBx> ~3.7, and kick + streamer runs could
+    never be "decayed"). outcome records dbx_end (max_y dBx at the last record) and fossil_streamer (decayed and
+    dbx_end >= 0.5). Fossil hold (2026-12-08, FOSSIL_HOLD = 300): a streamer without turbulence is not stationary
+    (d upar/dt contains kb kP dBx) and the turbulence may return, so if max_y dBx >= 0.5 at the current record,
+    "decayed" fires only if the decayed condition (slope < 0, ratio < 1e-3) also held at the last record at or before
+    t - 300 (recomputed, no state). EARLY_STOP then reads "... decayed t=T fossil_hold=300 also_decayed_at=T-300";
+    outcome.fossil_hold = {hold, applied, t_also_decayed}. A frozen streamer with E_turb = 200 exp(-0.03 t) is
+    decayed at 600 (300 without the streamer), with rate 0.01 at 1100; a revival (E_turb back by 450) never;
+  * decaying: t >= 500; over [max(t - 500, 50), t]: slope of ln E_turb < 0 at > 3 sigma, rate -slope >= ln 2 / 500
+    (DECAYING_MIN_RATE) and max_y dBx < 0.5 throughout; sigma = moving-block bootstrap of the OLS residuals (blocks
+    50 R/vA, 2000 resamples, fixed seed). Calibration (subcrit_t3_rules.py): sigma_boot is 13-32 % low on synthetic
+    white / AR(1) noise (few blocks per window), so the 3 sigma test alone is not conservative. What excludes the
+    saturated prod4 runs (subcrit_realdata_decaying.txt: 0 false "decaying"): for the runs without a streamer
+    (P08B06, P09B03, P10B00) the minimum rate; for the streamer runs (P04B09, P00B11) the dBx guard. With the guard
+    off, P04B09 would be "decaying" at t = 1600 even with persistence (rates 4.4e-3 and 3.0e-3 at 1500 / 1600, above
+    ln 2 / 500), P00B11 at one check (700). The dBx guard therefore stays in "decaying" (and in the cap rule).
+    Persistence: "decaying" fires only if it also held at the previous check (end of the previous validated segment,
+    SEG_OK time; recomputed from the same data, no state kept): with 100-R/vA segments the earliest "decaying" is at
+    t = 600; a transient dip decaying at one check only never fires. "decayed" fires at once. assess.log notes a
+    one-check "decaying" as "needs two consecutive".
+  Either -> EARLY_STOP "tEEEE decayed|decaying t=... [rate=...]" -> assess: FINAL with that outcome. assess (subcrit)
+  never extends a run with a decay trend, and starts statistics at max(t_sat + 50, t_stat_min).
+- Lines: ROOT/lines/LINE.json (points, history, phase scan|bisect, bracket, edge, status). The lane worker calls
+  `line-advance ROOT LINE` after a member's FINAL: saturated -> next kappa_beta from its final state; "not saturated
+  (cap)" advances only without a significant negative E_turb trend over the last 500 and with <max_y dBx> >= 0.5,
+  otherwise "paused: needs Will"; decayed/decaying -> edge, then 2 bisection levels at the geometric mean of the bracket,
+  each from the last saturated state; then "done". Run ids L04-B07-T1, bisection L04-B07.5-T1 / L04-B07.25-T1
+  (scan index m), kicks K-P04B05-E1-T1 / -E03-, streamer KS-P04B05-T1, scaled S-...; queue entries rank 00 (lines) / 10.
+- Copies: the chains call CAMPAIGN_PY (lane.cfg CAMP) or runs/stage4a/campaign.py. Sync runs/stage4a/{campaign.py,
+  chain_run.sh,lane_worker.sh} FROM the tracked copies before production; sync.sh copies the other way (it would revert).
+- Tests: runs/review/subcrit_t{1..5}_*.py, subcrit_t3_rules.py, subcrit_realdata_decaying.py, subcrit_truncation.py,
+  subcrit_kick_budget.py (copies in zpinch_tools/subcrit/); outputs in runs/subcrit_test/, runs/subcrit_speed*/,
+  full suite (one job, commit hash in every result) in runs/subcrit_suite_<hash>/.

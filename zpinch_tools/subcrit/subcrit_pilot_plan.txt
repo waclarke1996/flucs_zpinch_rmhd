@@ -1,0 +1,28 @@
+run                what                                      GPU-h at 1500 R/vA: h200 / a100 / rtx  disk GB (1500)
+L04-B08-T1         line (kb 0.5657)                                8.1 /   18.7 /   52.7   0.451
+L04-B07-T1         line (kb 0.4)                                   8.1 /   18.7 /   52.7   0.379
+L04-B06-T1         line (kb 0.2828)                                8.1 /   18.7 /   52.7   0.379
+L04-B05-T1         line (kb 0.2)                                   8.1 /   18.7 /   52.7   0.379
+L04-B04-T1         line (kb 0.1414)                                8.1 /   18.7 /   52.7   0.379
+L04-B03-T1         line (kb 0.1)                                   8.1 /   18.7 /   52.7   0.379
+L04-B02-T1         line (kb 0.07071)                               8.1 /   18.7 /   52.7   0.379
+L04-B01-T1         line (kb 0.05)                                  8.1 /   18.7 /   52.7   0.379
+L04-B00-T1         line (kb 0.03536)                               8.1 /   18.7 /   52.7   0.379
+K-P04B05-E1-T1     kick E_ref (kb 0.2)                             1.4 /    3.2 /    9.1   0.299
+K-P04B05-E03-T1    kick 0.3 E_ref                                  1.4 /    3.2 /    9.1   0.299
+KS-P04B05-T1       kick E_ref + streamer A 1.2 R 9                 1.4 /    3.2 /    9.1   0.299
+K-P04B03-E1-T1     kick E_ref (kb 0.1)                             1.4 /    3.2 /    9.1   0.299
+K-P04B03-E03-T1    kick 0.3 E_ref                                  1.4 /    3.2 /    9.1   0.299
+KS-P04B03-T1       kick E_ref + streamer A 1.2 R 9                 1.4 /    3.2 /    9.1   0.299
+K-P04B05-E1-T2     T2 repeat of K-P04B05-E1 (resolution)           2.8 /    6.0 /   18.5   0.427
+
+Scenarios (GPU-h; h200 / a100 / rtx):
+  7 kick runs (6 T1 + 1 T2), all 1500 R/vA:          11 / 25 / 73
+  7 kick runs, all extended to the cap (4500):       33 / 76 / 219
+  line L04, edge at B08 (1 scan + 2 bisection)     18 / 41 / 116   (wall on one H200 ~0.7 d)
+  line L04, edge at B05 (4 scan + 2 bisection)     42 / 97 / 274   (wall on one H200 ~1.8 d)
+  line L04, no edge (9 scan points)                73 / 168 / 474   (wall on one H200 ~3.0 d)
+  per line member: 1500 R/vA 8.1 h H200; worst case (cap 4300) 23.2 h
+
+kick energies: E_ref = 238.4293, 0.3 E_ref = 71.5288;  kb B08 0.565685424949238 B05 0.2 B03 0.1
+kb list for line-make: 0.565685424949238,0.4,0.282842712474619,0.2,0.1414213562373095,0.1,0.07071067811865475,0.05,0.035355339059327376

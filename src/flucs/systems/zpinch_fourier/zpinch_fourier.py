@@ -143,6 +143,7 @@ class ZPinchFourier(FourierSystem):
     def _set_initial_conditions(self) -> None:
         if self.restart_manager.data is not None:
             super()._set_initial_conditions()
+            self._scale_restart_fields()
             return
 
         method = self.input["init.method"]
@@ -169,6 +170,8 @@ class ZPinchFourier(FourierSystem):
                 )
             case "streamer":
                 self._init_streamer()
+            case "kick":
+                self._init_kick()
             case "single_mode":
                 self._init_single_mode()
             case "curvy3d_snapshot":
@@ -273,6 +276,141 @@ class ZPinchFourier(FourierSystem):
         ky0[:] = np.where((lin > clin)[None], partner, ky0)
         fields[:, ~mask] = 0
         return fields
+
+    def _box_energy_parts(self, fields: np.ndarray) -> np.ndarray:
+        """
+        Box-averaged (E_uperp, E_bperp, E_dbpar, E_upar) of half-plane
+        fields, as the energy diagnostic: weight w = 2 for ky > 0, solved
+        modes only; E_dbpar carries the c = 1 + 1/kb weight.
+        """
+        kz_b, kx_b, ky_b = self.get_broadcast_wavenumbers()
+        kperp2 = kx_b**2 + ky_b**2
+        weight = np.where(np.arange(self.half_ny) == 0, 1.0, 2.0)
+        weight = weight[None, None, :] * self.get_solved_grid_mask()
+        f = np.asarray(fields).reshape((self.number_of_fields, *self.half_tuple))
+        a2 = f.real**2 + f.imag**2
+        dens = (kperp2 * a2[0], kperp2 * a2[1], self.c_dbpar * a2[2], a2[3])
+        return np.array([0.5 * float(np.sum(weight * d)) for d in dens])
+
+    def _scale_restart_fields(self) -> None:
+        """
+        [restart] scale_fields = [s_Phi, s_Psi, s_dBpar, s_upar]: multiply
+        every mode of each field after the restart state has been read (and
+        mode-copied onto the current grid); curvy3d load_mult_* equivalent.
+        Default [1, 1, 1, 1] leaves the state untouched (not even copied).
+        """
+        s = np.asarray(self.input["restart.scale_fields"], dtype=float)
+        if s.shape != (self.number_of_fields,):
+            raise InvalidFlucsInputFileError(
+                "restart.scale_fields needs one factor per field "
+                "(Phi, Psi, dBpar, upar)."
+            )
+        f = np.asarray(self.fields_initial).reshape(
+            (self.number_of_fields, *self.half_tuple)
+        )
+        e0 = self._box_energy_parts(f)
+        if np.all(s == 1.0):
+            flucsprint(
+                "Restart state: E parts (uperp, bperp, dbpar, upar) = "
+                + ", ".join(f"{x:.6e}" for x in e0),
+                source=self,
+            )
+            return
+        self.fields_initial = f * s.astype(self.complex)[:, None, None, None]
+        e1 = self._box_energy_parts(self.fields_initial)
+        flucsprint(
+            f"Restart scale_fields = {s.tolist()}: E parts (uperp, bperp, "
+            "dbpar, upar) " + ", ".join(f"{x:.6e}" for x in e0) + " -> "
+            + ", ".join(f"{x:.6e}" for x in e1),
+            source=self,
+        )
+
+    def _init_kick(self) -> None:
+        """
+        Band-limited random-phase "kick" (subcritical campaign).
+        Modes: solved, 0 < kperp <= init.kperp_max, |kz| <= init.kz_max,
+        the mean-field line kx = kz = 0 excluded. Random phases (seed
+        init.rand_seed) per field and mode; equal ENERGY per mode within
+        each field (|Phi_k|, |Psi_k| ~ 1/kperp; |dBpar_k|, |upar_k| flat).
+        The stored ky = 0 plane is exactly Hermitian (partner = conj).
+        Each field is rescaled so its box energy (energy-diagnostic
+        definition) is init.partition[i] * init.energy exactly.
+        Optional streamer seed on the mean line (added afterwards, not part
+        of init.energy): dBx(y) = -d_y Psi = A sin(ky1 y), ky1 = 2 pi/Ly,
+        i.e. Psi(ky1) = A / (2 ky1); upar(y) = R A sin(ky1 y), i.e.
+        upar(ky1) = -i R A / 2 (A = init.streamer_amp, R =
+        init.streamer_upar_ratio; f(y) = 2 Re sum_{ky>0} X e^{i ky y}).
+        """
+        kperp_max = float(self.input["init.kperp_max"])
+        kz_max = float(self.input["init.kz_max"])
+        energy = float(self.input["init.energy"])
+        part = np.asarray(self.input["init.partition"], dtype=float)
+        amp = float(self.input["init.streamer_amp"])
+        ratio = float(self.input["init.streamer_upar_ratio"])
+        if part.shape != (self.number_of_fields,) or np.any(part < 0):
+            raise InvalidFlucsInputFileError(
+                "init.partition needs four non-negative fractions "
+                "(uperp, bperp, dbpar, upar)."
+            )
+        kz_b, kx_b, ky_b = (
+            np.broadcast_to(k, self.half_tuple)
+            for k in self.get_broadcast_wavenumbers()
+        )
+        kperp = np.sqrt(kx_b**2 + ky_b**2)
+        tol = 1e-9
+        band = (
+            self.get_solved_grid_mask().astype(bool)
+            & (kperp > tol)
+            & (kperp <= kperp_max + tol)
+            & (np.abs(kz_b) <= kz_max + tol)
+            & ~((np.abs(kx_b) < tol) & (np.abs(kz_b) < tol))
+        )
+        rng = np.random.default_rng(self.input["init.rand_seed"])
+        phases = rng.uniform(
+            0.0, 2.0 * np.pi, (self.number_of_fields, *self.half_tuple)
+        )
+        inv_k = np.where(band, 1.0 / np.where(band, kperp, 1.0), 0.0)
+        mag = np.stack([inv_k, inv_k, band.astype(float), band.astype(float)])
+        fields = (mag * np.exp(1j * phases)).astype(self.complex)
+        # ky = 0: partner (-kz, -kx) of each mode = conjugate (as _white_noise)
+        ikz = np.arange(self.nz)[:, None]
+        ikx = np.arange(self.nx)[None, :]
+        cikz, cikx = (-ikz) % self.nz, (-ikx) % self.nx
+        lin = ikz * self.nx + ikx
+        clin = cikz * self.nx + cikx
+        partner = np.conj(fields[:, cikz, cikx, 0])
+        ky0 = fields[:, :, :, 0]
+        ky0[:] = np.where((lin > clin)[None], partner, ky0)
+        fields[:, ~band] = 0
+        e = self._box_energy_parts(fields)
+        for i in range(self.number_of_fields):
+            target = part[i] * energy
+            if target == 0.0:
+                fields[i] = 0
+            elif e[i] == 0.0:
+                raise InvalidFlucsInputFileError(
+                    "init.method = 'kick': empty band for field "
+                    f"{i} (kperp_max {kperp_max}, kz_max {kz_max})."
+                )
+            else:
+                fields[i] *= np.sqrt(target / e[i])
+        e_kick = self._box_energy_parts(fields)
+        if amp != 0.0 or ratio != 0.0:
+            dky = 2.0 * np.pi / self.Ly
+            ikz1, ikx1, iky1 = self._mode_index(0.0, dky, 0.0)
+            fields[1, ikz1, ikx1, iky1] += amp / (2.0 * dky)
+            fields[3, ikz1, ikx1, iky1] += -0.5j * ratio * amp
+        self.fields_initial = fields
+        flucsprint(
+            f"Kick: band 0 < kperp <= {kperp_max}, |kz| <= {kz_max}, "
+            f"{int(band.sum())} stored modes/field, seed "
+            f"{self.input['init.rand_seed']}; E parts = "
+            + ", ".join(f"{x:.16e}" for x in e_kick)
+            + f" (E_kick = {e_kick.sum():.16e}); streamer A = {amp}, "
+            f"R = {ratio}; E_box = "
+            f"{self._box_energy_parts(fields).sum():.16e}",
+            source=self,
+        )
 
     def _box_energy(self, fields: np.ndarray) -> float:
         """Box-averaged E of half-plane fields (same as ZPEnergy_Functor)."""

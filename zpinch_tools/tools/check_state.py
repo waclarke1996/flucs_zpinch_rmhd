@@ -2,10 +2,11 @@
 """
 check_state.py -- validate a FLUCS restart file before the chain relies on it (Stage 4a storage chain).
 
-    check_state.py FILE --input INPUT.toml [--t-min T] [--t-max T]
+    check_state.py FILE --input INPUT.toml [--t-min T] [--t-max T] [--any-grid]
 exit 0 and prints "OK t=<current_time> dt=<current_dt>" if ALL hold:
   * the file opens as netCDF and has current_time, current_dt, fields_real, fields_imag;
-  * the field arrays have shape (4, nz, nx, ny//2 + 1) of the input's padded grid;
+  * the field arrays have shape (4, nz, nx, ny//2 + 1) of the input's padded grid (--any-grid: any shape
+    (4, nz', nx', ny'//2 + 1); used for a donor state on another grid, which FLUCS mode-copies);
   * every field value is finite and current_dt > 0;
   * t_min <= current_time <= t_max (when given).
 otherwise prints "BAD <reason>" and exits 1. Reads the arrays in z-chunks (memory ~ one chunk).
@@ -30,6 +31,7 @@ def main():
     ap.add_argument("--input", required=True)
     ap.add_argument("--t-min", type=float, default=-np.inf)
     ap.add_argument("--t-max", type=float, default=np.inf)
+    ap.add_argument("--any-grid", action="store_true")
     a = ap.parse_args()
     try:
         from netCDF4 import Dataset
@@ -40,9 +42,11 @@ def main():
             dt = float(ds["current_dt"][...])
             for v in ("fields_real", "fields_imag"):
                 var = ds[v]
-                if tuple(var.shape) != want:
+                if a.any_grid and len(var.shape) == 4 and var.shape[0] == 4:
+                    pass
+                elif tuple(var.shape) != want:
                     return bad(f"{v} shape {tuple(var.shape)} != {want}")
-                for z0 in range(0, nz, 64):
+                for z0 in range(0, var.shape[1], 64):
                     if not np.all(np.isfinite(var[:, z0:z0 + 64])):
                         return bad(f"{v} has non-finite values (z {z0}..)")
     except Exception as e:  # noqa: BLE001 - any failure to read = invalid file

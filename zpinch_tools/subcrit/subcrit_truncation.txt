@@ -1,0 +1,4 @@
+P04B09-T2-k8 at kb_new = 0.565685: E full 326.4309 (line 38.6924), kept on T1 325.1399; lost 1.291e+00 = 0.3955 % (parts lost [0.09 0.13 0.62 0.45]); E_turb 287.7385
+P04B09-T2-k8 at kb_donor = 0.8: E full 307.1188 (line 38.1969), kept on T1 305.9445; lost 1.174e+00 = 0.3823 % (parts lost [0.09 0.13 0.51 0.45]); E_turb 268.9219
+P00B11-T2-k8 at kb_new = 1.13137: E full 97.2569 (line 3.2193), kept on T1 96.8528; lost 4.041e-01 = 0.4155 % (parts lost [0.03 0.05 0.17 0.15]); E_turb 94.0377
+P00B11-T2-k8 at kb_donor = 1.6: E full 93.3269 (line 3.1657), kept on T1 92.9464; lost 3.805e-01 = 0.4077 % (parts lost [0.03 0.05 0.15 0.15]); E_turb 90.1612

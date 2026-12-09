@@ -21,15 +21,24 @@
 # rule is applied ON THE NODE (campaign.py assess --apply): EXTEND adds segments and the chain continues without
 # releasing the GPU; FINAL writes RUN/FINAL. At FINAL / EARLY_STOP the summary .nc (no snapshot) is written.
 # A run with RUN/FINAL does nothing. Without auto_extend the chain ends after its last segment, as before.
+# Subcritical campaign (only for runs whose point.json / input.toml ask for it; prod4 chains are unaffected):
+#   * a first segment that restarts from a donor copy (restart_from set, no previous segment) is validated without
+#     the grid-shape check (the donor may be on another grid; FLUCS copies the common modes), and with
+#     reset_time = true its start time is 0;
+#   * "decay_check": true -> after every validated segment `campaign.py check-decay RUN`: rc 20 = it wrote
+#     RUN/EARLY_STOP ("decayed" / "decaying") -> the chain stops (auto_extend: assess -> FINAL, outcome); any other
+#     failure of the check is reported and the chain continues.
+# CAMPAIGN_PY in the environment selects the campaign.py (lane.cfg CAMP; tests); default the runs/stage4a copy.
 FLUCS=~/flucs_work/.venv/bin/flucs
 PY=~/flucs_work/.venv/bin/python
 CHK=~/flucs_work/runs/tools/check_state.py
-CAMP=~/flucs_work/runs/stage4a/campaign.py
+CAMP=${CAMPAIGN_PY:-~/flucs_work/runs/stage4a/campaign.py}
 SUMM=~/flucs_work/runs/tools/flucs_summary_nc.py
 export PYTHONDONTWRITEBYTECODE=1        # never write __pycache__ (e.g. into the read-only curvy3d folder)
 here=$(pwd)
 keep=${KEEP_STATES:-0}
 auto=$(grep -c '"auto_extend": true' "$here/point.json" 2>/dev/null)
+dchk=$(grep -c '"decay_check": true' "$here/point.json" 2>/dev/null)
 
 githash() {   # without git (not installed on every node): .git/HEAD -> ref file or packed-refs
     local g=~/flucs_work/flucs/.git h r
@@ -83,7 +92,12 @@ for seg in "${segs[@]}"; do
     if [ -n "$prev" ] && [ "$rf" != "../$prev/state.nc" ]; then
         echo "ERROR: $seg/input.toml restart_from = '$rf', expected '../$prev/state.nc': chain stopped"; exit 6
     fi
-    if [ -n "$rf" ]; then
+    if [ -n "$rf" ] && [ -z "$prev" ]; then      # first segment from a donor copy (subcritical campaign)
+        rs=$(cd "$d" && $PY $CHK "$rf" --input "$inp" --any-grid) || { echo "ERROR: donor state $rf of $seg invalid: $rs"; exit 7; }
+        t0=$(echo "$rs" | sed -E 's/^OK t=([^ ]*) .*/\1/')
+        [ "$(val reset_time "$inp")" = true ] && t0=0
+        echo "   donor start state $rf: $rs (start time $t0)"
+    elif [ -n "$rf" ]; then
         rs=$(cd "$d" && $PY $CHK "$rf" --input "$inp") || { echo "ERROR: start state $rf of $seg invalid: $rs"; exit 7; }
         t0=$(echo "$rs" | sed -E 's/^OK t=([^ ]*) .*/\1/')
     else
@@ -122,6 +136,16 @@ for seg in "${segs[@]}"; do
         echo "segment $seg: $early -> chain stopped"
         echo "$seg $early" > "$here/EARLY_STOP"
         break
+    fi
+    if [ "$dchk" = 1 ]; then
+        PYTHONWARNINGS=ignore $PY $CAMP check-decay "$here" 2>&1 | grep -v -i "cupy\|warn" | sed 's/^/   check-decay: /'
+        drc=${PIPESTATUS[0]}
+        if [ "$drc" = 20 ] && [ -f "$here/EARLY_STOP" ]; then
+            echo "segment $seg: $(cat "$here/EARLY_STOP") -> chain stopped"
+            break
+        elif [ "$drc" != 0 ]; then
+            echo "   WARNING: check-decay failed (rc $drc): chain continues"
+        fi
     fi
 done
 [ "$auto" = 1 ] || { [ -f "$here/EARLY_STOP" ] || echo "== all segments done $(date)"; exit 0; }
