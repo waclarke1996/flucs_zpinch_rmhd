@@ -52,11 +52,12 @@ def md5(path):
 
 
 def git_short(path):
-    """short hash of the git HEAD containing path, '+dirty' if tracked files under path differ from HEAD."""
+    """short hash of the git HEAD containing path, '+dirty' if files under path differ from HEAD or are untracked
+    (__pycache__ is git-ignored)."""
     try:
         h = subprocess.run(["git", "-C", path, "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
                            check=True).stdout.strip()
-        d = subprocess.run(["git", "-C", path, "status", "--porcelain", "--untracked-files=no", "--", "."],
+        d = subprocess.run(["git", "-C", path, "status", "--porcelain", "--untracked-files=normal", "--", "."],
                            capture_output=True, text=True).stdout.strip()
         return h + ("+dirty" if d else "")
     except Exception:
