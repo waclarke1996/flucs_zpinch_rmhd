@@ -688,3 +688,170 @@ WHEN THEY START: (a) workers/W11212348-0?-a100/run.log shows a claim, and that r
   (b) `scontrol show job -d <id> | grep IDX`: record which job is on which A100 (GPU3 = PCI 0000:AF:00.0);
   (c) cudaErrorUnknown / CUDA_ERROR_* again => card faulty: the worker stops after 2 failures, its entries go to failed/
   (mv back to todo/T2 keeping NN_, rm .owner); submit NO more a100 workers until the admin removes GPU3 (then a100:1).
+
+## D1a zp_envelopes implemented and verified (2026-11-30), flucs branch d1a-envelopes @ 3b16105 (off zpinch 069aca4)
+SCOPE: tasks/D1a_claude_code_task.md, D1a + §1b (approved). Not pushed, not merged; production switch-on NOT done.
+CODE: ZPEnvelopesDiag "zp_envelopes" (zpinch_runtime_diags.py, _ZPWindowed, window/restart rules unchanged);
+  [output.kyenv] declared in zpinch_fourier.toml (output names must be declared); envelopes(paths, t0, t1) reader;
+  tracked zpinch_tools/stage4a/campaign.py: "test" kyenv 5/1, production kyenv 25/1 behind KYENV_PRODUCTION = False
+  (runs/stage4a/campaign.py untouched). Docs: DIAGNOSTICS.md §11a. Scripts: runs/review/d1a_*.py (= zpinch_tools/d1a).
+LAYOUT: (time, kz = -M_z..M_z, kx = 0..M_x, y), NaN in the 7 unused slots; defaults kx_max 4, kz_max 6 -> 110 families,
+  ny_out 2K_y+1 = 85; f4 zlib; static M_x M_z ny_out Lx Ly Lz as 1-element vars. §1b vars only if listed.
+  C = 2 d_y dBpar (C_k = 2 i k_y dBpar_k); <Phi C> = -(zplus_exch + zminus_exch)/2, <Psi C> = -(zplus_exch - zminus_exch)/2.
+JOB 13176928 (rtx, gpu08, 03:26-03:50 UTC, all exit 0): runs/d1a_test_V1 (REALTEST t0500, reset_time, single-sample
+  records), d1a_test_chain/chain (48x24x48, 4x5), d1a_time_T{1,2}_{all,env} (T2 restarted from a COPY of
+  prod4/P00B11-T2-k8/t1700/state.nc inside d1a_time_T2_all; prod4 only read).
+CHECKS (all PASS): CPU self-test (random states, brute force) <= 8.5e-15. 4.1 numpy ref 12 vars <= 7.8e-8 [1e-6];
+  4.2 vs paired streamer-map entries <= 7.8e-8 [1e-6]; k_y=1 fraction captured: dBx 0.84-1.00, Reynolds 1.02-1.04,
+  Maxwell 0.96-1.08; 4.3 Parseval <= 9.3e-10 [1e-6]; 4.4 conjugate families <= 7.6e-8 [1e-6]; 1b <= 4.2e-8 [1e-6];
+  4.5 chain 0 FAIL (dedup tested with an injected duplicate record; passing a segment twice is NOT deduped by design).
+COST (RTX 6000 Ada, not the production GPU): sample 1.8-4.3 ms/call, execute 1.2-1.8 ms/call; at sample 1 / save 25:
+  T1 0.0033 %, T2 0.0022 % of the step cost (62.0 / 129.0 ms/step with production diags; 61.4 / 125.6 solver only).
+SIZE (zlib, saturated): 0.27 MB/record (T1), 0.28 (T2) -> 1.1 MB per 100 R/vA at save 25 (110 MB per 1e4), 0.55 at
+  save 50; zlib only gives ~25 % (raw 0.36 MB); §1b adds ~0.10 MB/record.
+DISK: d1a_test_V1 148 MB (all-mode kyenv, kept for re-running the checks), T2 state copy 545 MB in d1a_time_T2_all
+  (delete when no longer needed).
+NEXT (Will): review/merge d1a-envelopes; choose production size/cadence (set KYENV_PRODUCTION, sync runs/stage4a
+  copy); decide on D1b (zp_kyline_series, not started).
+
+## D1a branch finished (2026-12-01), flucs d1a-envelopes (+ this commit), not pushed/merged
+PRODUCTION ON (Will): tracked zpinch_tools/stage4a/campaign.py KYENV_PRODUCTION = True, kyenv save 25 / sample 1 with
+  all twelve variables (nine §1 + three §1b), ~0.37 MB/record zlib, ~1.5 MB per 100 R/vA; checked: the entry parses as
+  TOML to save 25, sample 1, 12 known variables. "test" cadence unchanged (default nine). runs/stage4a/ untouched
+  (sync its campaign.py after the merge before using it for new production chains). DIAGNOSTICS.md §2/§11a updated.
+DISK: T2 state copy deleted (runs/d1a_time_T2_all); runs/d1a_test_V1 (148 MB) kept. /mnt/users 25T free (76 % used);
+  runs/ 24G. D1b: not started (Will: not for now).
+
+## Subcritical tooling implemented and tested (2026-12-06), flucs branch subcrit-tools @ 38ccc65 (off zpinch 2e9b9ec)
+SCOPE: tasks/subcritical_tooling_claude_code_task.md, §0 confirmed + Will's changes (equal energy per mode; "decaying"
+  verdict; cap rule on lines). Not pushed/merged; runs/stage4a NOT synced; no pilot folders, nothing submitted for it.
+CODE: zpinch: init "kick" (+ streamer seed), [restart] scale_fields (restart logs per-field E), zp_envelopes symmetry
+  guard. campaign.py: make --ic kick|kick+streamer|continuation|scaled --donor --scale --mode subcrit --enqueue;
+  check-decay, subcrit assess + outcome in point.json, line-make/line-advance, e-ref, workers; DISK_OUT + kyenv.
+  chain_run.sh: CAMPAIGN_PY, donor start (--any-grid, reset_time), decay hook; lane_worker.sh: CAMP, line-advance,
+  ids ending -T1. check_state.py --any-grid (runs/tools and tracked copy). Docs: RUNNING_FLUCS.md §9.
+TESTS (scripts runs/review/subcrit_* = zpinch_tools/subcrit; outputs runs/subcrit_test/*/result.txt), all 0 FAIL:
+  1 kick (job 13191697 rtx): E parts = partition x E <= 4e-16; nothing outside band; equal E/mode 4e-16; ky=0 plane
+    Hermitian exactly; mean line 0; streamer max_y dBx = 1.2 exactly, upar = R dBx to 1.6e-16.
+  2 restart: scaled fields exact; E records = s^2 x donor 1.6e-16; new kb,kP read; mode copy 48->36 exact.
+  3 chains (13191695): DEC stops "t0300 decayed t=300", FINAL + outcome; SAT 6/6 checks none to t=600.
+  3-rules (CPU): synthetic decayed/decaying/none cases, cap rule. 4 line via lane worker (13191694): B05->B04->B03
+    (forced) -> bisect m3.5 (forced) -> m3.75 from B04 -> done; 5 done/0 failed; donor copies byte-identical.
+  5 prod4 make/lanes byte-identical (23 input.toml, 5 point.json, queue, lane.cfg).
+FINDINGS: (a) E_ref recomputed (time average over stats window): P04B09 238.4 +- 68, P00B11 158.1 +- 17 (spec ~128/110
+  not reproduced; medians 112/123). (b) "decaying" as specified flags saturated interchange-only prod4 runs (P08B06,
+  P09B03, P10B00: 3-40 sigma, rates 4e-6..7e-4 /RvA; runs/review/subcrit_realdata_decaying.txt); optional
+  DECAYING_MIN_RATE (default 0) = ln2/500 would exclude them. Slope sigma also low for correlated noise.
+  (c) T2->T1 truncation: 0.40 % of E (P04B09->B08), 0.42 % (P00B11->B10); solver restart log agrees (325.140).
+  (d) E_ref kick at P04B05: E_turb 238 -> 10.5 by t=5, ~2 at t=20-50 (rising slowly), max dBx 0.2-0.4.
+SPEED (RTX 6000 jobs 13191699/700, production cadence): continuation start 2045 steps/RvA (first 10 RvA), kick
+  352 (0-50 avg; late 165); ~63 ms/step = speed.txt. H200 job 13191696 (runs/subcrit_speed) still PENDING.
+PILOT (runs/review/subcrit_pilot_plan.txt; GPU-h H200/A100/RTX): 7 kicks (6 T1 + T2 repeat K-P04B05-E1-T2) 11/25/73
+  (cap 33/76/219); line L04 8.1/18.7/52.7 per member at 1500 RvA (cap 23 h H200): edge at B08 18/41/116, at B05
+  42/97/274, none 73/168/474. Disk <= ~0.45 GB/run at 1500 RvA, ~7 GB total nominal.
+OPEN: job 13191699 (continuation dt run, ~03:45 end) and 13191696 (H200) still running/pending; duplicate folders
+  runs/subcrit_speed/{L04-B08-T1 (152 MB), K-P04B05-E1-T1} unused (delete); runs/subcrit_test/pilot_cmd_check =
+  command check only. A stale ~/.addqueuelock (killed duplicate session) was removed by Will.
+NEXT (Will): review/merge; decide on DECAYING_MIN_RATE and E_ref; sync runs/stage4a/{campaign.py,chain_run.sh,
+  lane_worker.sh} from the tracked copies; then the pilot commands in the report.
+
+## Subcritical tooling: audit after the duplicate session, decay-rule changes, full suite rerun (2026-12-06), flucs subcrit-tools @ df129b9
+- Audit: tree clean, no stash; history linear b825966 (solver kick/scale_fields, campaign subcrit, chain/lane hooks, check_state
+  --any-grid), 633c82c (docs §9, test scripts), 38ccc65 (pilot plan txt), df129b9 (this entry). No duplicated / conflicting /
+  half-applied edits found (diffs read in full). runs/stage4a/* still == zpinch (prod4 untouched); runs/tools/check_state.py edited
+  in place (--any-grid; behaviour unchanged without the flag). Docs master == repo copy.
+- Jobs since task start: 13191694/695/697 (tests, done), 13191696 (H200 speed C08/K05, still PENDING: duplicates the RTX dt runs
+  -> Will to cancel 13191696), 13191698 (A100 speed, submitted by the second session, not in QUEUE_LOG; empty folder, ran 0 s),
+  13191699/700 (RTX dt, done), 13191702 (suite, done). Duplicate folders to delete (rm denied to me): runs/subcrit_speed/{L04-B08-T1,
+  K-P04B05-E1-T1}, runs/subcrit_test/pilot_cmd_check, also runs/subcrit_speed_a100; no job uses them. addqueue left untracked
+  flucs/bash.sh, flucs/bash-13191702.out (submitted from the repo dir): delete, don't commit.
+- Changes (Will): DECAYING_MIN_RATE = ln2/500; trend sigma = moving-block bootstrap of OLS residuals (blocks 50 R/vA, 2000
+  resamples, fixed seed; nan if < 2 blocks); reference energy E_turb(t = 50) for "decayed" (1e-3 E_turb(50)) and the "decaying"
+  fit window starts at t >= 50; outcome adds t_ref, e_turb_ref; E_REF (238.4293 +- 68.5, P04B09-T2-k8 [kb 0.8], window 120..1700,
+  definition) in every subcrit point.json, kicks add energy_over_e_ref.
+- Bootstrap calibration (synthetic, 450 R/vA): <sigma_boot>/true = 0.87 white, 0.82 AR(1) tau 10, 0.68 tau 25; false |s| > 3 sigma
+  1.5 / 3.0 / 8.5 % (old formula 1.8 % at tau 10): NOT more conservative (few blocks per window bias sigma^2 low ~L/n). Full rule
+  with the min rate: 0/200 (tau 10), 4/200 (tau 25) false "decaying"; real saturated prod4 runs: 0 false (3 sigma alone: 33 checks).
+- Kick budget K-P04B05-E1-T1 0-10 R/vA (subcrit_kick_budget.txt): E 238.43 -> 4.48; int D = 235.71 (49 % D_kperp, 51 % D_kz),
+  int injection 1.46, residual 0.31 (t = 0 record has D = 0). Half lost by t ~ 0.8; D peaks ~230 at t ~ 0.5 (dt 4e-4): strong
+  cascade to the hyperdissipation range, not transfer elsewhere.
+- Suite (runs/subcrit_suite_df129b9, job 13191702 rtx, 11 min, 58 MB; HEAD + sha256 tree check in every result.txt, clean at
+  start and end): test1 25 PASS, test2 12, test3 9, test4 12, test5 10 (new script subcrit_t5_identical.py), rules 24; 0 FAIL.
+- Open for Will: cancel 13191696; delete the folders above; decide whether to keep the bootstrap as is (option: t-quantile for
+  ~9 blocks or longer window); nothing merged, pushed or submitted for the pilot.
+
+## Subcritical tooling: "decaying" persistence (2026-12-06), flucs subcrit-tools @ dd3356c
+- Will: keep the block bootstrap as is; "decaying" must hold at two consecutive checks. campaign.py:
+  decay_verdict_checked (used by check-decay and assess): "decaying" fires only if decay_verdict also gave "decaying"
+  at the previous check (end time of the previous validated segment, from SEG_OK; recomputed from the same data, no
+  state kept; checks snapped to the last record at or before the SEG_OK time). "decayed" unchanged (fires at once).
+  check_times(run) reads SEG_OK times; a one-check "decaying" is logged in assess.log as "needs two consecutive".
+  Consequence: with 100-R/vA segments the earliest "decaying" is t = 600 (the check before 500 is below DECAYING_T_MIN).
+- Tests: subcrit_t3_rules.py gains check sequences (100..1000): slow decay / fast drop + rate 0.01 fire at 600
+  (single check: 500), a transient dip decaying only at 500 never fires, stationary noise never, decayed at 300 at
+  once; check_times from SEG_OK. Stationary AR(1) tau 25: 4/200 false "decaying" at one check -> 0/200 with
+  persistence (tau 10: 0 -> 0). Test 3 adds persistence on DEC's real data (decayed off, DECAYING_T_MIN 200):
+  single checks [None, decaying, decaying], pending at 200, fires at 300.
+- Rerun from a fresh folder against HEAD dd3356c: job 13191876 (heracles A100 queue, 5 min), runs/subcrit_suite_dd3356c_a100
+  (31 MB): rules 30 PASS 0 FAIL, test 3 10 PASS 0 FAIL; tree clean (all 223 tracked files) at start and end.
+- Job 13191845 (h200, same tests, folder runs/subcrit_suite_dd3356c) was cancelled by Will before it started (the
+  sondhigpu node was full); that folder holds only run.sh / MANIFEST / EXPECTED_HEAD and can be deleted.
+
+## Subcritical tooling: "decayed" without the dBx condition (2026-12-07), flucs subcrit-tools @ 26f6b69
+- "decayed" = t_end >= 300, slope ln E_turb < 0 over the last 200, E_turb(t_end) < 1e-3 E_turb(50); no max_y dBx
+  condition (frozen mean-line streamer: k_par = 0, damping ~4e-11 at ky = 1). DBX_MAX kept in "decaying" and the cap
+  rule. outcome gains dbx_end and fossil_streamer (decayed and dbx_end >= 0.5).
+- CPU: subcrit_t3_rules.py 34 PASS 0 FAIL (runs/review/subcrit_t3_rules_output.txt): cases 2 / 5 now decayed; dBx 3.7
+  with E 200 exp(-0.03 t) -> decayed at 300 (exp(-0.01 t) -> 800); with decayed off, dBx 0.55 / 3.7 is not decaying.
+- subcrit_realdata_decaying.txt: with the dBx guard OFF, P04B09-T2-k8 would be "decaying" at 1500 and 1600 (single)
+  and at 1600 with persistence (rates 4.4e-3, 3.0e-3 > ln2/500); P00B11-T2-k8 at 700 (single), 0 persistent.
+  So the guard protects streamer runs; the minimum rate protects the no-streamer runs (P08B06, P09B03, P10B00).
+  RUNNING_FLUCS.md §9 corrected (earlier text credited the minimum rate for all).
+- Read-only: upar/dBx at ky = 1 on the mean line of P04B09-T2-k8: t1700 median Re 1.95 (p10..p90 0.56..2.91), Im small
+  only when the streamer is strong; every segment t0100..t1700 has a median of 1.3..2.0 (|Im/Re| 0.11..0.15 at
+  |dBx_1| 2-3), never 6-10; the ky = 1 phase drifts 100s of degrees per segment. NOT the ~6-10 expected from curvy3d:
+  open, for Will (state vs normalisation difference not yet determined).
+- GPU tests 3 / 4 not rerun (no GPU jobs allowed for this change; test 3 SAT and test 4's forced decay do not depend on the dBx condition).
+
+## Subcritical tooling: fossil hold, streamer_trend, prod4 streamer table (2026-12-08), flucs subcrit-tools @ b21c307
+- FOSSIL_HOLD = 300: with max_y dBx >= 0.5 at the current record, "decayed" needs the decayed condition also at the
+  last record <= t_end - 300 (recomputed, no state); EARLY_STOP "... fossil_hold=300 also_decayed_at=T";
+  outcome.fossil_hold {hold, applied, t_also_decayed}. No streamer: unchanged. CAMPAIGN_TEST_DECAY 12th value.
+- outcome.streamer_trend (no rule): log_trend of |dBx_ky1|^2 (= |ky Psi_1|^2) + mean, over "stat" and "last" windows.
+  Checked read-only on P04B09 (stat slope 6.1e-4 +- 6.4e-4) and test-3 DEC (decayed, hold not applied).
+- CPU: rules 39 PASS 0 FAIL (frozen streamer 0.03 -> 600, 0.01 -> 1100; revival never; without streamer 300 /
+  "decaying" at 500/600 for rate 0.01); test 5 10 PASS 0 FAIL (runs/subcrit_t5_fossil); realdata output unchanged.
+- subcrit_streamer_table.txt (39 prod4 runs with <dBx> >= 0.5, all T2; 13 below): mean ky=1 phase drift small
+  (|drift| <= 0.06 rad/(R/vA)) but rms phase change 0.7-3.0 rad over 5 and 1.3-6.5 rad over 25 R/vA (ratio ~sqrt 5:
+  diffusive wandering, growing with kP); min |dBx_1|/median 0.004-0.14 (amplitude passes near zero: unwrap slips
+  possible). Flank FWHM 1.6-2.4 (pure ky=1: 2.09). sqrt(<|upar_1|^2>/<|dBx_1|^2>) 0.75-2.6 (not 6-10).
+- Will to decide on cadence / diagnostics after seeing the table. GPU tests 3/4 not rerun (no GPU jobs).
+
+## Analysis package zp_analysis, Stage A (2026-12-11), flucs branch analysis (off zpinch c09745d)
+- Task tasks/analysis_claude_code_task.md, Stage A only. Code zpinch_tools/analysis/ (zp_analysis/{env,io,defs,stats,figs,
+  stage_a,campaign_report}.py, zp_report.py, tests/); docs zpinch_docs/ANALYSIS.md (single copy, no master in ~/flucs_work:
+  sync.sh not touched, see DOCS note below). Nothing under src/; campaign.py / f_analyse / two_state / zpinch_runtools imported.
+- Run (login node, 4 jobs, cold cache): prod4 52 runs 5.2 min, max RSS 0.36 GB; subcrit_pilot 14 runs 1.7 min, 0.58 GB;
+  0 failures. runs/analysis/ 391 MB (prod4 265, subcrit_pilot 95, _tests 31 = test scratch, deletable). 8 figures per run
+  (A2_history_0d, A2_history_1d, A2_harmonics_phase, A4_histograms, A5_streamer_phase, A6_profiles, A6_blocks, A7_memory)
+  + CSVs, numbers.json, README.txt; _campaign/: summary.csv, C1-C4, prod4 flux_table_stageA.csv.
+- Tests: synthetic 73 PASS 0 FAIL; mirror (E_line, E_turb, dbx, dbx1sq, Q, log_trend vs campaign.py) 18/18 bit-identical;
+  alignment (3 real runs, constant / random shifts) <= 9e-14; regression subcrit 14/14 vs point.json outcome <= 1.1e-15;
+  prod4 52/52 vs fresh f_analyse --t0 auto (runs/analysis/_regression/f_analyse, symlinked copies; Q, err, tau, two-state
+  line string-identical) and assess.log FINAL; 3/3 monitor4b/final; flux_table.csv (MSER windows) <= 3e-13.
+- Two method fixes found by the synthetic tests (first attempt each): phase drift = mean record increment with
+  mean_and_error (OLS + block bootstrap underestimated sigma ~10x for a diffusive phase); a window beyond the data is
+  clipped with a note (it was extrapolated). Test-construction error: 5-digit segment names (t10000) are never read
+  (campaign.seg_names, zp_analysis): synthetic S3 shortened.
+- Data checks: point.json == input.toml (kb, kP, grid, nu) in all 66 runs; no duplicate records, no gaps, no missing 0d/1d;
+  prod4 has no kyenv (predates D1a, expected). Nothing found wrong.
+- First reading (for review, not conclusions): subcritical non-integer plateaus are NOT two-state averages: L04-B05
+  <max_y dBx> 3.63 within 0.25 of 4 33 % / of 3 8 %; L04-B07 3.68 (4: 49 %); K-P04B03-E1 1.70 and -E03 1.30 single
+  levels (1/3 of the time near an integer). Streamer phase locked in 13/14 (rms dphi over 25 R/vA <= 0.03 rad, no
+  0.3-rad jumps); L04-B08 (kb 0.566) wanders (0.72 rad, 30 % of kyenv windows > 0.3 rad) and has |c1(upar)/c1(B)| 3.2
+  vs 5.7-6.8 elsewhere (prod4 table of 12-08 had 0.75-2.6). k_y=2 tau_int 6-25 R/vA, but 96-626 in L04-B02/B04 and
+  K-P04B05-E03/E1; half-period residual 1-26 %; even share <= 1.7 %.
+- DOCS for Will: zpinch_docs/DIAGNOSTICS.md (3 Dec, D1a section 11a) is the latest; ~/flucs_work/DIAGNOSTICS.md and
+  flucs/tests/zpinch/DIAGNOSTICS.md are the 19 Nov version (strict subset). sync.sh copies ~/flucs_work/DIAGNOSTICS.md
+  OVER zpinch_docs/: running it now would revert section 11a. Copy the repo version to ~/flucs_work first.
+- Open: Will reviews (push analysis, copy runs/analysis to the laptop); Stage B/C only after go-ahead.
