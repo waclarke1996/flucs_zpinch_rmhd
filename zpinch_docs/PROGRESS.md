@@ -891,3 +891,30 @@ NEXT (Will): review/merge; decide on DECAYING_MIN_RATE and E_ref; sync runs/stag
 - Deletable: runs/subcrit_rules_test/t6_dev1..3 (~0.2 GB), runs/analysis/_tests, _tests_a8, _before_fixes_20261214;
   one-off scripts runs/review/stageA_fixes/{patch_campaign,edit_analysis_md,edit_running_flucs}.py.
 - Open for Will: push both branches for review; switch-test sensitivity; cadence / disk before any run nears the cap.
+
+## Fixes before reopening the subcritical pilot: rules stationarity-2, reopen --cap + disk check (2026-12-15), flucs subcrit-rules @ 0f1804b
+- Task tasks/subcrit_rules_fix2_task.md. Nothing pushed, merged, synced, reopened or submitted; live runs/tools and runs/stage4a
+  not edited (tests ran in a mirror HOME with the tracked copies in their place: zpinch_tools/subcrit/subcrit_mirror_home.sh).
+- Switch test: leg > 0.75, lasting >= min_dwell 100, >= 2 legs = intermittent, >= 10 needed. With these values alone only 91 %
+  of the OU seeds (1000) had 0 switches (required >= 95 %): a short noise spike set the turning-point level. Added
+  turn_hold = 50 R/vA (the level of a turning point must be held; before the first leg: min_dwell); Will's values unchanged.
+  100 seeds each: OU noise 0 switches 100 % (old rules 0 %); telegraph 1.04/2.02 within +-1: 100 % (dwells 750-2250), 98 %
+  (exponential dwells, mean 1500; visits < 100 are no switches by definition: against ALL level changes only 43 %);
+  step: 1 leg, not intermittent, drift fails 100 %.
+- Pilot, current A8 windows (runs/review/subcrit_fix2/pilot_switch_table.txt): intermittent 4 of 14 -> 0 of 14 (L04-B06 2 -> 0,
+  B07 5 -> 0, B08 6 -> 0, K-P04B05-E1-T2 1 -> 0). L04-B08 has a median range of 1.78 with swings > 0.75 that last 75-100 R/vA,
+  just below min_dwell: borderline, look at it at 1e4. All 14 still fail on length.
+- reopen: --cap C, several runs per command (all checked first), "not settled (cap)" reopens in place with a higher --cap
+  (tested 10000 -> 14000 on a synthetic run), an interrupted reopen is completed by a rerun. Disk check once per command.
+  assess compares nominal segment ends with the cap (before: last record time; a record > 1 R/vA early gave FINAL without outcome).
+- A8 uses the run's frozen subcrit.params; version, values, source in numbers.json / README / summary.csv.
+- Disk (dry run, real du): used 125.6 + 15.1 = 140.8 of 150, left 9.2 (GiB), reserve 5: fits. If the quota is 150 decimal GB
+  (= 139.7 GiB) it does NOT fit: Will to confirm. make / line-advance have no disk check and keep the cap 3e4.
+- Makespan to 1e4, h200:3 + a100:1 (pilot_makespan.txt): longest first 38.4 h, searched order 34.4 h (35.1 h mean with 10 %
+  cost noise), bound 33.7 h; H200 workers first.
+- Suite runs/subcrit_rules_test/suite_0f1804b (tree clean at end): selftest 16/0, test 6 64/0, test 3 39/0, test 5 10/0 (prod4
+  byte-identical), test_stationarity 20/0, synthetic 73/0, mirror 18/0, alignment 0 F. Stage A of the 14 pilot runs
+  re-run to scratch: no number outside A8 changed. test_regression not re-run (not in the task's list).
+- Deploy + sync.sh rehearsed on a clone: sync changes nothing after the deploy step. Commands for Will:
+  runs/review/subcrit_fix2/pilot_reopen_commands.txt.
+- Deletable later: runs/subcrit_rules_test/{fix2_dev,suite_0f1804b}.
