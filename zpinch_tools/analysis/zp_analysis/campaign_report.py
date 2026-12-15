@@ -88,6 +88,7 @@ def row(J):
     a8 = N.get("A8") or {}
     T8 = a8.get("tests") or {}
     r.update(a8_verdict=a8.get("verdict", a8.get("value")), a8_settled=a8.get("settled"),
+             a8_rules=a8.get("rules_version"), a8_rules_source=a8.get("rules_source"),
              a8_window0=(a8.get("window") or [None, None])[0], a8_window1=(a8.get("window") or [None, None])[1],
              a8_failing=";".join(a8.get("failing") or []), a8_tau=(T8.get("memory") or {}).get("tau"),
              a8_n_tau=(T8.get("memory") or {}).get("n_tau"), a8_drift_z_Q=(T8.get("drift_Q") or {}).get("z"),

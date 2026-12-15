@@ -17,12 +17,14 @@ Subcritical campaign (zpinch_docs/RUNNING_FLUCS.md "Subcritical tooling"; prod4 
     python campaign.py line-advance ROOT LINE                   (lane worker, after a line member's FINAL)
     python campaign.py e-ref RUN                                -> time-averaged E, E_turb over the statistics window
     python campaign.py workers ROOT --workers h200:2,rtx:1 [--camp CAMPAIGN_PY]  -> worker folders + queue commands
-    python campaign.py reopen RUN --t-end T [--dry-run] [--force] [--queue-rank NN]  -> reopen a FINAL subcritical run under the current
-                                     rules (history in point.json, segments up to T, todo entry); idempotent
-Subcritical rules "stationarity-1" (Will 2026-12-14; new subcritical runs and reopened ones; point.json subcrit.rules):
+    python campaign.py reopen RUN [RUN ...] --t-end T [--cap C] [--dry-run] [--force] [--queue-rank NN]  -> reopen FINAL
+                                     subcritical runs under the current rules (history in point.json, segments up to T,
+                                     automatic extensions up to C, todo entry) after a disk check; idempotent
+Subcritical rules "stationarity-2" (Will 2026-12-14/15; new subcritical runs and reopened ones; point.json subcrit.rules):
     t_init 1e4; window, verdict and extensions from runs/tools/stationarity.assess_subcrit (MSER window start, length
     >= 3000 and >= 20 tau_int, halves drift of Q and max_y dBx, switch count): settled -> FINAL "saturated"; else
-    +2000 per extension up to the cap 3e4 -> FINAL "not settled (cap)" with the failing tests. Decay rules unchanged.
+    +2000 per extension up to the cap (3e4, or reopen --cap) -> FINAL "not settled (cap)" with the failing tests.
+    Decay rules unchanged.
 
 Chains: segments of SEG = 100 R/vA (multiple of every save_time), white noise 1e-5 seed 257 (1e-3 is NOT linear on
 these grids: |X_k| = amplitude on every mode gives E(0) = 0.6 at 1e-5 on T2, i.e. 6e3 at 1e-3, above saturation).
@@ -154,19 +156,28 @@ E_REF = dict(value=238.4293, error=68.475, run="runs/prod4/P04B09-T2-k8", kP=0.8
                         "t_s = t_sat + 50 rounded up to 10 (assess rule); error = zpinch_runtools.mean_and_error on the "
                         "0.1 grid; e_turb = the same average of E_turb = E - E_line; computed by `campaign.py e-ref "
                         "RUN` (2026-12-06)")
-# Subcritical statistics rules "stationarity-1" (Will 2026-12-14; tasks/stageA_fixes_and_subcrit_rules_task.md section 0):
+# Subcritical statistics rules "stationarity-2" (Will 2026-12-14, tasks/stageA_fixes_and_subcrit_rules_task.md section 0;
+#   switch test revised 2026-12-15, tasks/subcrit_rules_fix2_task.md section 2):
 #   new subcritical runs (make --mode subcrit) and reopened ones carry point.json subcrit = {rules, t_init, ext, cap,
 #   params (stationarity.RULES at make / reopen time), t_stat_min}; assess then takes the window, the verdict and the
 #   extensions from stationarity.assess_subcrit. Runs without subcrit.rules keep the rules of 2026-12-04..08 (SUBCRIT
-#   above). Test override (tiny grids only): CAMPAIGN_TEST_STAT="T_INIT,EXT,CAP,MIN_WINDOW,BLOCK[,N_TAU]".
-SUBCRIT_RULES = "stationarity-1 (2026-12-14)"        # == stationarity.RULES_VERSION (checked in subcrit_rules())
+#   above). Test override (tiny grids only): CAMPAIGN_TEST_STAT="T_INIT,EXT,CAP,MIN_WINDOW,BLOCK[,N_TAU]"
+#   (min_dwell = 2 BLOCK, turn_hold = BLOCK, as in the real rules).
+SUBCRIT_RULES = "stationarity-2 (2026-12-15)"        # == stationarity.RULES_VERSION (checked in subcrit_rules())
 SUBCRIT_STAT = dict(t_init=1.0e4, ext=2000.0, cap=3.0e4)
 if os.environ.get("CAMPAIGN_TEST_STAT"):
     _w = [float(x) for x in os.environ["CAMPAIGN_TEST_STAT"].split(",")]
     SUBCRIT_STAT = dict(t_init=_w[0], ext=_w[1], cap=_w[2])
-    _STAT_TEST = dict(min_window=_w[3], block=_w[4], **(dict(n_tau=_w[5]) if len(_w) > 5 else {}))
+    _STAT_TEST = dict(min_window=_w[3], block=_w[4], min_dwell=2 * _w[4], turn_hold=_w[4], **(dict(n_tau=_w[5]) if len(_w) > 5 else {}))
 else:
     _STAT_TEST = {}
+# reopen: disk check (Hydra has no quota command). "GB" here = GiB (2^30 bytes), the G of `du -sh` and of ZFS quotas.
+DISK_QUOTA_GB = float(os.environ.get("DISK_QUOTA_GB", 150.0))      # quota of the home folder (Will to confirm)
+DISK_RESERVE_GB = float(os.environ.get("DISK_RESERVE_GB", 5.0))    # must stay free (also covers the second state.nc a
+                                                                   # running segment holds, ~0.1-0.2 GB per worker)
+DISK_DU_TIMEOUT = float(os.environ.get("DISK_DU_TIMEOUT", 900.0))  # s; du -s of the home folder took 108 s (15 Dec 2026)
+DISK_MB100 = dict(T1=15.0, T2=18.1, T3=21.5)                       # MB (1e6) per 100 R/vA of a run without measurable
+                                                                   # segments (pilot, 2026-12-15; T3 scaled)
 STREAMER_TOL = 0.25                                  # outcome: fraction of time with |max_y dBx - n| < STREAMER_TOL
 BISECT_DEPTH = 2                                     # bisection levels in log kappa_beta at a line's edge
 DONOR_STATE = "donor_state.nc"                       # copy of the donor's final validated state in the run folder
@@ -398,14 +409,15 @@ def _stationarity():
     return stationarity
 
 
-def subcrit_rules(t_stat_min):
+def subcrit_rules(t_stat_min, cap=None):
     """point.json "subcrit" entry of the current rules: {rules, t_init, ext, cap, t_stat_min, params}, params =
     stationarity.RULES (+ CAMPAIGN_TEST_STAT overrides) frozen into the run, so a later change of the module defaults
-    never changes a run's rules silently."""
+    never changes a run's rules silently. cap: end of the automatic extensions (reopen --cap; default SUBCRIT_STAT)."""
     st = _stationarity()
+    cap = float(SUBCRIT_STAT["cap"] if cap is None else cap)
     params = dict(st.RULES, **_STAT_TEST)
-    params.update(t_init=SUBCRIT_STAT["t_init"], ext=SUBCRIT_STAT["ext"], cap=SUBCRIT_STAT["cap"])
-    return dict(rules=SUBCRIT_RULES, t_init=SUBCRIT_STAT["t_init"], ext=SUBCRIT_STAT["ext"], cap=SUBCRIT_STAT["cap"],
+    params.update(t_init=SUBCRIT_STAT["t_init"], ext=SUBCRIT_STAT["ext"], cap=cap)
+    return dict(rules=SUBCRIT_RULES, t_init=SUBCRIT_STAT["t_init"], ext=SUBCRIT_STAT["ext"], cap=cap,
                 t_stat_min=float(t_stat_min), params=params)
 
 
@@ -805,7 +817,7 @@ def assess(a):
                 os.replace(os.path.join(run, "EARLY_STOP.tmp"), os.path.join(run, "EARLY_STOP"))
             return _verdict(a, run, cfg, "FINAL", None, f"{cfg['run_id']}: {reason} -> FINAL (outcome {what})",
                             outcome(run, cfg, what) if has_ic and getattr(a, "apply", False) else None)
-        if sub.get("rules"):               # rules "stationarity-1" (2026-12-14): window, verdict and extensions
+        if sub.get("rules"):               # rules "stationarity-N": window, verdict and extensions
             return _assess_stationarity(a, run, cfg, sub, done, has_ic)
     t_cap_unsat = t_min + T_STAT_MAX if sub else T_STAT_MAX
     if not np.isfinite(t_sat):
@@ -858,10 +870,13 @@ def stationarity_summary(res):
 
 def _assess_stationarity(a, run, cfg, sub, done, has_ic):
     """
-    subcritical rules "stationarity-1" (after the decay check, which is unchanged): t_end < t_init -> EXTEND to t_init;
+    subcritical rules "stationarity-N" (after the decay check, which is unchanged), with the run's own frozen values
+    (point.json subcrit.params): end < t_init -> EXTEND to t_init (or to the cap if that is lower);
     stationarity.assess_subcrit settled -> FINAL "saturated" (statistics window = its window); not settled -> EXTEND
-    by ext (from the last segment's nominal end, in whole segments) up to cap; at the cap -> FINAL "not settled (cap)"
-    with the failing tests (outcome.open_reasons). The outcome carries the whole assessment (outcome.stationarity).
+    by ext (in whole segments) up to cap; at the cap -> FINAL "not settled (cap)" with the failing tests
+    (outcome.open_reasons). "end" = the nominal end of the last segment (all are validated here), never the time of the
+    last record, so a run at its cap is always FINAL with an outcome and never extended. The outcome carries the whole
+    assessment (outcome.stationarity).
     """
     st = _stationarity()
     sr = subcrit_series(run, cfg)
@@ -869,11 +884,12 @@ def _assess_stationarity(a, run, cfg, sub, done, has_ic):
     t_nom = float(int(done[-1][1:]))                       # nominal end of the last segment (its name)
     seg = cfg["seg"]
     rid = cfg["run_id"]
-    if t_end < sub["t_init"] - 1.0:
-        new_end = float(np.ceil(sub["t_init"] / seg - 1e-9) * seg)
-        return _verdict(a, run, cfg, "EXTEND", new_end, f"{rid}: t_end {t_end:.0f} < t_init {sub['t_init']:g} "
+    t_first = min(sub["t_init"], sub["cap"])
+    if t_nom < t_first - 1e-6:
+        new_end = float(np.ceil(t_first / seg - 1e-9) * seg)
+        return _verdict(a, run, cfg, "EXTEND", new_end, f"{rid}: t_end {t_end:.0f} < {t_first:g} "
                         f"(rules {sub['rules']}); EXTEND to {new_end:g}")
-    res = st.assess_subcrit(sr, sub["t_stat_min"], sub.get("params"))
+    res = st.assess_subcrit(sr, sub["t_stat_min"], sub.get("params"), sub["rules"])
     w0, w1 = res["window"]
     T = res["tests"]
     info = (f"window [{w0:.0f}, {w1:.0f}] ({w1 - w0:.0f}; MSER Q {res['mser']['Q'][0]:.0f} dBx {res['mser']['dbx'][0]:.0f} "
@@ -883,7 +899,7 @@ def _assess_stationarity(a, run, cfg, sub, done, has_ic):
     if res["settled"]:
         oc = outcome(run, cfg, "saturated", w0, dict(stationarity=stationarity_summary(res))) if has_ic else None
         return _verdict(a, run, cfg, "FINAL", None, f"{rid}: {info}; FINAL (outcome saturated)", oc)
-    if t_end < sub["cap"] - 1.0:
+    if t_nom < sub["cap"] - 1e-6:
         new_end = float(np.ceil(min(t_nom + sub["ext"], sub["cap"]) / seg - 1e-9) * seg)
         return _verdict(a, run, cfg, "EXTEND", new_end, f"{rid}: {info}; EXTEND to {new_end:g}")
     oc = outcome(run, cfg, "not settled (cap)", w0, dict(stationarity=stationarity_summary(res),
@@ -931,33 +947,113 @@ def _queue_entries(root, rid):
     return out
 
 
-def reopen(a):
+class Refused(Exception):
+    """reopen: this run (or the disk check) is refused; nothing has been changed."""
+
+
+def _last_nominal(names):
+    return float(int(names[-1][1:])) if names else 0.0
+
+
+def disk_growth(run, cfg, t_target, nseg=5):
+    """(bytes, bytes per 100 R/vA, source) RUN will still write up to t_target: the output files (everything but the 3D
+    states) of its last nseg validated segments, the larger of size on disk and apparent size; DISK_MB100 without one."""
+    done = [x for x in seg_names(run) if os.path.exists(os.path.join(run, x, "SEG_OK"))]
+    per, src = DISK_MB100.get(cfg.get("tier"), max(DISK_MB100.values())) * 1e6, "table"
+    if done:
+        use = app = 0
+        for x in done[-nseg:]:
+            for f in os.listdir(os.path.join(run, x)):
+                if not f.startswith(("state", "restart")):
+                    st = os.stat(os.path.join(run, x, f))
+                    use, app = use + st.st_blocks * 512, app + st.st_size
+        per, src = max(use, app) / len(done[-nseg:]) / cfg["seg"] * 100.0, "measured"
+    return max(0.0, t_target - _last_nominal(done)) / 100.0 * per, per, src
+
+
+def queued_growth(root, skip):
+    """[(run_id, bytes)] still to be written by the runs in todo/ or claimed/ of ROOT/queue and of the queues of the
+    campaign folders next to ROOT, up to their cap (subcrit.cap; older rules: the latest end they allow), without the
+    run folders in skip."""
+    out, seen = [], {os.path.realpath(x) for x in skip}
+    up = os.path.dirname(root)
+    for r in sorted({root} | {os.path.join(up, d) for d in os.listdir(up)
+                              if os.path.isdir(os.path.join(up, d, "queue"))}):
+        for d in ("todo/T1", "todo/T2", "todo/T3", "claimed"):
+            p = os.path.join(r, "queue", d)
+            for e in sorted(os.listdir(p)) if os.path.isdir(p) else []:
+                if e.endswith(".owner") or "_" not in e:
+                    continue
+                run = os.path.join(r, e.split("_", 1)[1])
+                if os.path.realpath(run) in seen:
+                    continue
+                seen.add(os.path.realpath(run))
+                try:
+                    cfg = json.load(open(os.path.join(run, "point.json")))
+                    sub = cfg.get("subcrit") or {}
+                    last = _last_nominal(seg_names(run))
+                    cap = sub["cap"] if "cap" in sub else sub["t_stat_min"] + sub["t_stat_max"] if "t_stat_max" in sub \
+                        else last + T_STAT_MAX
+                    out.append((cfg["run_id"], disk_growth(run, cfg, max(cap, last))[0]))
+                except (OSError, ValueError, KeyError) as x:
+                    raise Refused(f"disk check: cannot project the queued run {run} ({type(x).__name__}: {x})")
+    return out
+
+
+def home_usage():
+    """bytes used by the home folder: one `du -s -k ~` (no shell; DISK_DU_TIMEOUT s). Refused if it fails or times out.
+    Tests: CAMPAIGN_TEST_DU = another command (called with the folder as last argument)."""
+    import shlex
+    import subprocess
+    home = os.path.expanduser("~")
+    cmd = shlex.split(os.environ.get("CAMPAIGN_TEST_DU", "du -s -k")) + [home]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=DISK_DU_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise Refused(f"disk check: '{' '.join(cmd)}' took more than {DISK_DU_TIMEOUT:g} s: usage unknown (a longer limit: "
+                      "DISK_DU_TIMEOUT=<s> in the environment)")
+    except OSError as x:
+        raise Refused(f"disk check: '{' '.join(cmd)}' failed ({x}): usage unknown")
+    w = p.stdout.split()
+    if p.returncode != 0 or not w or not w[0].isdigit():
+        raise Refused(f"disk check: '{' '.join(cmd)}' failed (exit {p.returncode}; {p.stderr.strip()[-200:]}): usage unknown")
+    return float(w[0]) * 1024.0
+
+
+def disk_check(root, items):
     """
-    campaign.py reopen RUN --t-end T [--dry-run] [--force]: a FINAL subcritical run continues under the current rules
-    (SUBCRIT_RULES): the current outcome, FINAL text, EARLY_STOP text and subcrit entry go into point.json "history"
-    (with the date and both rules versions), FINAL (and with --force EARLY_STOP) are removed, segments are added up to
-    T from the final validated state (the last segment's state.nc; run.sh refreshed), point.json gets the current
-    subcrit rules, its queue entry in done/ (or failed/) is moved to queue/history/ and a todo entry is written (same
-    rank). Refused: not subcritical; running (claimed); not FINAL and not already reopened; unfinished segments; no
-    validated state; EARLY_STOP "decayed" / "decaying" / runaway unless --force. Idempotent: a run already reopened to
-    >= T under the current rules (no FINAL since) is only completed (missing segments / todo entry), never changed again.
-    A reopened line member does not advance its line (line_advance; its successors exist).
+    items = [(run, cfg, cap)] about to be reopened. Projects the disk use once all of them and all queued runs have
+    written everything up to their caps, prints it, and raises Refused if less than DISK_RESERVE_GB of DISK_QUOTA_GB
+    would be left or the usage cannot be measured. The caps bound every automatic extension, so this one check is enough.
     """
-    import datetime
-    run = os.path.abspath(a.run)
+    G = 2.0 ** 30
+    g = [(cfg["run_id"], cap) + disk_growth(run, cfg, cap) for run, cfg, cap in items]
+    for rid, cap, b, per, src in g:
+        print(f"   disk: {rid} to its cap {cap:g}: +{b / G:.2f} GB ({per / 1e6:.1f} MB per 100 R/vA, {src})")
+    new = sum(x[2] for x in g) / G
+    qg = queued_growth(root, [run for run, _, _ in items])
+    que = sum(b for _, b in qg) / G
+    print(f"   disk: measuring the home folder with du (limit {DISK_DU_TIMEOUT:g} s) ...", flush=True)
+    used = home_usage() / G
+    left = DISK_QUOTA_GB - used - new - que
+    txt = (f"used {used:.1f} + these {len(g)} run(s) to their cap {new:.1f} + {len(qg)} already queued {que:.1f} = "
+           f"{used + new + que:.1f} of {DISK_QUOTA_GB:g} GB (GB = GiB, as du -h); left {left:.2f}, reserve {DISK_RESERVE_GB:g}")
+    if left < DISK_RESERVE_GB:
+        raise Refused(f"disk check: {txt}: does not fit (lower --cap, free space, or --force)")
+    print(f"   disk: {txt}: fits")
+
+
+def _reopen_plan(run, a, k):
+    """what reopen would do with RUN (read-only): dict(kind "none" | "complete" | "reopen", msg, cap, ...); raises
+    Refused. k = position in the command (--queue-rank + k)."""
     root = os.path.dirname(run)
     cfg = json.load(open(os.path.join(run, "point.json")))
     rid = cfg["run_id"]
     if cfg.get("mode") != "subcrit":
-        raise SystemExit(f"{rid}: reopen is for subcritical runs only (point.json mode {cfg.get('mode')!r})")
-    if a.t_end in (None, "auto"):
-        raise SystemExit("reopen needs --t-end T")
-    T = float(a.t_end)
-    dry = bool(getattr(a, "dry_run", False))
-    tag = "DRY RUN: " if dry else ""
+        raise Refused(f"{rid}: reopen is for subcritical runs only (point.json mode {cfg.get('mode')!r})")
     q = _queue_entries(root, rid)
     if "claimed" in q:
-        raise SystemExit(f"{rid}: claimed by a worker ({q['claimed']}): running, not reopened")
+        raise Refused(f"{rid}: claimed by a worker ({q['claimed']}): running, not reopened")
     segs = seg_names(run)
     done = [x for x in segs if os.path.exists(os.path.join(run, x, "SEG_OK"))]
     final = os.path.exists(os.path.join(run, "FINAL"))
@@ -965,86 +1061,183 @@ def reopen(a):
     es = open(es_path).read().strip() if os.path.exists(es_path) else None
     hist = cfg.get("history") or []
     last = hist[-1] if hist and hist[-1].get("action") == "reopen" else None
-    already = (last is not None and not final and last.get("rules_to") == SUBCRIT_RULES and
-               last.get("t_end_target", 0) >= T - 1e-9)
-    todo = any(k.startswith("todo") for k in q)
-    if final and last is not None and last.get("rules_to") == SUBCRIT_RULES and \
-            last.get("t_end_target", 0) >= T - 1e-9:
-        print(f"{tag}{rid}: reopened to {last['t_end_target']:g} under {SUBCRIT_RULES} on {last['date']} and FINAL "
-              "since: nothing to do (a larger --t-end reopens it again)")
-        return
-    if already:
-        missing = [x for x in add_segments_plan(run, cfg, T)]
-        acts = ([f"add segments {missing[0]}..{missing[-1]}"] if missing else []) + ([] if todo else ["enqueue"])
-        print(f"{tag}{rid}: already reopened to {last['t_end_target']:g} under {SUBCRIT_RULES} on {last['date']}"
-              + (f"; completing: {', '.join(acts)}" if acts else ": nothing to do"))
-        if dry or not acts:
-            return
-        if missing:
-            add_segments(run, cfg, T)
-        if not todo:
-            enqueue(root, rid, cfg["tier"], last.get("rank", 10))
-        return
+    if last is not None and last.get("rules_to") != SUBCRIT_RULES:
+        last = None
+    oc = cfg.get("outcome") or {}
+    sub0 = cfg.get("subcrit") or {}
+    cap0 = sub0.get("cap")
+    cap = float(a.cap if a.cap is not None else SUBCRIT_STAT["cap"])
+    base = dict(run=run, root=root, cfg=cfg, rid=rid)
+    if a.t_end in (None, "auto"):
+        if final and oc.get("verdict") == "saturated" and (oc.get("stationarity") or {}).get("rules_version") == SUBCRIT_RULES:
+            return dict(base, kind="none", msg=f"{rid}: settled under {SUBCRIT_RULES}: nothing to do (give --t-end to continue "
+                        "it anyway)")
+        # one extension step, as assess would have made below a higher cap; never below t_init
+        T = last["t_end_target"] if last is not None and not final else \
+            min(max(SUBCRIT_STAT["t_init"], _last_nominal(done) + SUBCRIT_STAT["ext"]), cap)
+    else:
+        T = float(a.t_end)
+    cut = last is not None and final and "outcome" not in cfg      # a reopen interrupted before it removed FINAL
+    if last is not None and last.get("t_end_target", 0) >= T - 1e-9:
+        when = f"reopened to {last['t_end_target']:g} (cap {cap0:g}) under {SUBCRIT_RULES} on {last['date']}"
+        if not final or cut:                 # queued or stopped between two steps: complete it; an explicit --cap applies
+            missing = add_segments_plan(run, cfg, T)
+            newcap = cap if a.cap is not None and abs(cap - cap0) > 1e-9 else None
+            t_last = _last_nominal(segs + missing)
+            if newcap is not None and newcap < t_last - 1e-9:
+                raise Refused(f"{rid}: --cap {newcap:g} is below its planned end {t_last:g}: not changed")
+            todo = any(x.startswith("todo") for x in q)
+            acts = (["remove the old FINAL (interrupted reopen)"] if cut else []) + \
+                ([f"add segments {missing[0]}..{missing[-1]}"] if missing else []) + ([] if todo else ["enqueue"]) + \
+                ([f"cap {cap0:g} -> {newcap:g}"] if newcap is not None else [])
+            if not acts:
+                return dict(base, kind="none", msg=f"{rid}: already {when}: nothing to do")
+            return dict(base, kind="complete", msg=f"{rid}: already {when}; completing: {', '.join(acts)}", T=T,
+                        missing=missing, newcap=newcap, cap=newcap or cap0, todo=todo, rank=last.get("rank", 10),
+                        es=es if cut else None, qold=[(d, e) for d in ("done", "failed") for e in q.get(d, [])] if cut else [])
+        if not (a.cap is not None and cap > cap0 + 1e-9 and oc.get("verdict") == "not settled (cap)"):
+            return dict(base, kind="none", msg=f"{rid}: {when} and FINAL since: nothing to do (a larger --t-end, or for "
+                        "'not settled (cap)' a larger --cap, reopens it again)")
     if not final:
-        raise SystemExit(f"{rid}: no FINAL (running or unfinished): not reopened (extend / resubmit instead)")
-    if es is not None and not getattr(a, "force", False):
+        raise Refused(f"{rid}: no FINAL (running or unfinished): not reopened (extend / resubmit instead)")
+    if es is not None and not a.force:
         kind = "decay" if (" decayed " in f" {es} " or " decaying " in f" {es} ") else "runaway / other"
-        raise SystemExit(f"{rid}: EARLY_STOP ({es}; {kind}): not reopened (use --force to reopen anyway)")
+        raise Refused(f"{rid}: EARLY_STOP ({es}; {kind}): not reopened (use --force to reopen anyway)")
     if not done:
-        raise SystemExit(f"{rid}: no validated segment: not reopened")
+        raise Refused(f"{rid}: no validated segment: not reopened")
     tail = segs[segs.index(done[-1]) + 1:]          # after the last validated segment: only never-started ones allowed
     bad = [x for x in segs[:segs.index(done[-1])] if x not in done] + \
           [x for x in tail if set(os.listdir(os.path.join(run, x))) - {"input.toml"}]
     if bad:
-        raise SystemExit(f"{rid}: segment(s) {bad} not validated but started (or before a validated one): not reopened")
-    state, t_state = final_state(run)
-    t_nom = float(int(done[-1][1:]))
+        raise Refused(f"{rid}: segment(s) {bad} not validated but started (or before a validated one): not reopened")
     new = add_segments_plan(run, cfg, T)
+    t_new = _last_nominal(segs + new)
+    if cap < t_new - 1e-9:
+        raise Refused(f"{rid}: cap {cap:g} is below the run's new t_end {t_new:g}: not reopened (--cap C >= t_end)")
+    _, t_state = final_state(run)
     qold = [(d, e) for d in ("done", "failed") for e in q.get(d, [])]
     rank = int(qold[0][1].split("_", 1)[0]) if qold else (0 if cfg.get("line") else 10)
-    if getattr(a, "queue_rank", None) is not None:      # claim order of the todo entry (e.g. longest run first)
-        rank = int(a.queue_rank)
-    now = datetime.datetime.now().isoformat(timespec="seconds")
-    entry = dict(action="reopen", date=now, rules_from=(cfg.get("subcrit") or {}).get("rules", "subcrit-tools 2026-12-08 "
+    if a.queue_rank is not None:                    # claim order of the todo entry (e.g. longest run first)
+        rank = int(a.queue_rank) + k
+    sub = subcrit_rules(sub0.get("t_stat_min", T_STAT_MIN.get((cfg.get("ic") or {}).get("type"), 300.0)), cap)
+    entry = dict(action="reopen", date=None, rules_from=sub0.get("rules", "subcrit-tools 2026-12-08 "
                  "(t_stat 1000, t_stat_max 4000, ext 500, half-median t_sat)"), rules_to=SUBCRIT_RULES,
-                 t_end_before=t_nom, t_state=t_state, t_end_target=T, rank=rank, subcrit_before=cfg.get("subcrit"),
-                 outcome=cfg.get("outcome"), final=open(os.path.join(run, "FINAL")).read().strip(), early_stop=es,
+                 t_end_before=_last_nominal(done), t_state=t_state, t_end_target=T, cap_before=cap0, cap=cap, rank=rank,
+                 subcrit_before=cfg.get("subcrit"), outcome=cfg.get("outcome"),
+                 final=open(os.path.join(run, "FINAL")).read().strip(), early_stop=es,
                  queue_archived=[f"{d}/{e}" for d, e in qold], forced=bool(es is not None))
-    sub = subcrit_rules((cfg.get("subcrit") or {}).get("t_stat_min", T_STAT_MIN.get((cfg.get("ic") or {}).get("type"),
-                                                                                       300.0)))
-    print(f"{tag}{rid}: reopen from {done[-1]} (state t = {t_state:.4f}) to t_end {T:g} under {SUBCRIT_RULES}: "
-          + (f"add {len(new)} segments {new[0]}..{new[-1]}" if new else "no segment added (T <= current end: the "
-             "chain's assess decides at once)")
-          + f"; outcome '{(cfg.get('outcome') or {}).get('verdict')}' and FINAL -> point.json history"
-          + (f"; EARLY_STOP ({es}) removed (--force)" if es else "")
-          + (f"; queue {', '.join(entry['queue_archived'])} -> queue/history/" if qold else "")
-          + f"; enqueue todo/{cfg['tier']}/{rank:02d}_{rid}")
-    try:                                    # information only: the current data under the new rules
-        res = _stationarity().assess_subcrit(subcrit_series(run, cfg), sub["t_stat_min"], sub.get("params"))
-        print(f"   current data ({done[-1]}) under the new rules: {stationarity_summary(res)['why']}")
-    except Exception as e:                  # noqa: BLE001
-        print(f"   (current-data assessment failed: {e})")
-    if dry:
+    msg = (f"{rid}: reopen from {done[-1]} (state t = {t_state:.4f}) to t_end {T:g}, cap {cap:g}, under {SUBCRIT_RULES}: "
+           + (f"add {len(new)} segments {new[0]}..{new[-1]}" if new else "no segment added (T <= current end: the "
+              "chain's assess decides at once)")
+           + f"; outcome '{oc.get('verdict')}' and FINAL -> point.json history"
+           + (f"; EARLY_STOP ({es}) removed (--force)" if es else "")
+           + (f"; queue {', '.join(entry['queue_archived'])} -> queue/history/" if qold else "")
+           + f"; enqueue todo/{cfg['tier']}/{rank:02d}_{rid}")
+    return dict(base, kind="reopen", msg=msg, T=T, cap=cap, sub=sub, entry=entry, es=es, qold=qold, rank=rank,
+                last_done=done[-1], hist=hist)
+
+
+def _reopen_retire(p, now):
+    """FINAL (and a forced run's EARLY_STOP) -> *.reopened-<now>; the done/failed queue entries -> queue/history/."""
+    run, hq = p["run"], os.path.join(p["root"], "queue", "history")
+    for f in ("FINAL",) + (("EARLY_STOP",) if p["es"] is not None else ()):
+        if os.path.exists(os.path.join(run, f)):
+            os.replace(os.path.join(run, f), os.path.join(run, f"{f}.reopened-{now.replace(':', '')}"))
+    os.makedirs(hq, exist_ok=True)
+    for d, e in p["qold"]:
+        for x in (e, e + ".owner"):
+            src = os.path.join(p["root"], "queue", d, x)
+            if os.path.exists(src):
+                os.replace(src, os.path.join(hq, f"{x}.{now.replace(':', '')}"))
+
+
+def _reopen_apply(p):
+    """carry out one plan of _reopen_plan (kind "complete" or "reopen")."""
+    import datetime
+    run, root, cfg, rid, T = p["run"], p["root"], p["cfg"], p["rid"], p["T"]
+    now = datetime.datetime.now().isoformat(timespec="seconds")
+    if p["kind"] == "complete":
+        if p["newcap"] is not None:
+            cfg["subcrit"]["cap"] = cfg["subcrit"]["params"]["cap"] = p["newcap"]
+            h = cfg["history"][-1]
+            h.setdefault("cap_changes", []).append(dict(date=now, cap_from=h.get("cap"), cap_to=p["newcap"]))
+            h["cap"] = p["newcap"]
+            write_point(run, cfg)
+        if p["missing"]:
+            add_segments(run, cfg, T)
+        _reopen_retire(p, now)
+        if not p["todo"]:
+            enqueue(root, rid, cfg["tier"], p["rank"])
         return
     cfg2 = {k: v for k, v in cfg.items() if k != "outcome"}
-    cfg2["history"] = hist + [entry]
-    cfg2["subcrit"] = sub
+    cfg2["history"] = p["hist"] + [dict(p["entry"], date=now)]
+    cfg2["subcrit"] = p["sub"]
     cfg2["auto_extend"] = True
     write_point(run, cfg2)                  # 1. point.json (history first: a crash after this is completed by a rerun)
     add_segments(run, cfg2, T)              # 2. segments + run.sh (the current chain_run.sh)
-    for f in ("FINAL",) + (("EARLY_STOP",) if es is not None else ()):
-        os.replace(os.path.join(run, f), os.path.join(run, f"{f}.reopened-{now.replace(':', '')}"))   # 3. kept, renamed
-    hq = os.path.join(root, "queue", "history")
-    os.makedirs(hq, exist_ok=True)
-    for d, e in qold:                       # 4. queue: done/failed entry archived, todo entry
-        for x in (e, e + ".owner"):
-            src = os.path.join(root, "queue", d, x)
-            if os.path.exists(src):
-                os.replace(src, os.path.join(hq, f"{x}.{now.replace(':', '')}"))
-    enqueue(root, rid, cfg["tier"], rank)
+    _reopen_retire(p, now)                  # 3. FINAL kept, renamed; done / failed queue entry archived
+    enqueue(root, rid, cfg["tier"], p["rank"])
     with open(os.path.join(run, "assess.log"), "a") as fh:
-        fh.write(f"{now} reopen to t_end {T:g} under {SUBCRIT_RULES} (from {done[-1]}; previous outcome "
-                 f"{(cfg.get('outcome') or {}).get('verdict')})\n")
+        fh.write(f"{now} reopen to t_end {T:g}, cap {p['cap']:g}, under {SUBCRIT_RULES} (from {p['last_done']}; previous "
+                 f"outcome {(cfg.get('outcome') or {}).get('verdict')})\n")
+
+
+def reopen(a):
+    """
+    campaign.py reopen RUN [RUN ...] --t-end T [--cap C] [--dry-run] [--force] [--queue-rank NN]: FINAL subcritical runs
+    continue under the current rules (SUBCRIT_RULES): the current outcome, FINAL text, EARLY_STOP text and subcrit entry
+    go into point.json "history" (with the date, both rules versions and caps), FINAL (and with --force EARLY_STOP) are
+    removed, segments are added up to T from the final validated state (the last segment's state.nc; run.sh refreshed),
+    point.json gets the current subcrit rules with cap C (automatic extensions end there; default SUBCRIT_STAT cap), its
+    queue entry in done/ (or failed/) is moved to queue/history/ and a todo entry is written (same rank, or NN + position).
+    Refused: not subcritical; running (claimed); not FINAL and not already reopened; unfinished segments; no validated
+    state; C below the new t_end; EARLY_STOP "decayed" / "decaying" / runaway unless --force; and, unless --force, when
+    the disk check fails (disk_check: home folder + these runs and all queued ones up to their caps against the quota;
+    also if du fails or times out). All runs are checked before any is changed: one refusal, nothing is done.
+    Idempotent: a run already reopened to >= T under the current rules (no FINAL since) is only completed (missing
+    segments / todo entry; an explicit other --cap is applied), never changed again. A run FINAL "not settled (cap)"
+    is reopened by a higher --cap; without --t-end it gets one extension step (ext, up to the cap).
+    A reopened line member does not advance its line (line_advance; its successors exist).
+    """
+    if a.t_end in (None, "auto") and a.cap is None:
+        raise SystemExit("reopen needs --t-end T (or, to continue a run that ended at its cap, --cap C)")
+    runs = list(dict.fromkeys(os.path.abspath(r) for r in [a.run, a.line, *a.more] if r))
+    roots = {os.path.dirname(r) for r in runs}
+    if len(roots) != 1:
+        raise SystemExit(f"reopen: the runs must be in one campaign folder, not {sorted(roots)}")
+    tag = "DRY RUN: " if a.dry_run else ""
+    plans, refused = [], []
+    for k, r in enumerate(runs):
+        try:
+            p = _reopen_plan(r, a, k)
+        except Refused as x:
+            refused.append(str(x))
+            continue
+        plans.append(p)
+        print(f"{tag}{p['msg']}")
+        if p["kind"] == "reopen":
+            try:                            # information only: the current data under the new rules
+                res = _stationarity().assess_subcrit(subcrit_series(r, p["cfg"]), p["sub"]["t_stat_min"],
+                                                     p["sub"]["params"], p["sub"]["rules"])
+                print(f"   current data ({p['last_done']}) under the new rules: {stationarity_summary(res)['why']}")
+            except Exception as e:          # noqa: BLE001
+                print(f"   (current-data assessment failed: {e})")
+    if refused:
+        raise SystemExit("\n".join(refused) + ("\nnothing changed (one refusal stops the whole command)"
+                                               if len(runs) > 1 else ""))
+    todo = [p for p in plans if p["kind"] != "none"]
+    if not todo:
+        return
+    try:
+        disk_check(roots.pop(), [(p["run"], p["cfg"], p["cap"]) for p in todo])
+    except Refused as x:
+        if not a.force:
+            raise SystemExit(f"{x}\n{tag}REFUSED, nothing changed")
+        print(f"   OVERRIDDEN (--force): {x}")
+    if a.dry_run:
+        return
+    for p in todo:
+        _reopen_apply(p)
 
 
 def add_segments_plan(run, cfg, t_end):
@@ -1476,6 +1669,7 @@ def main():
                                      "line-make", "line-advance", "e-ref", "workers", "reopen"])
     ap.add_argument("run", nargs="?", help="RUN folder, or ROOT for lanes / workers / line-make / line-advance")
     ap.add_argument("line", nargs="?", default=None, help="line-make / line-advance: line name, e.g. L04")
+    ap.add_argument("more", nargs="*", help="reopen: further RUN folders (checked together, one disk check)")
     ap.add_argument("--speed", default=os.path.join(HERE, "speed.txt"))
     ap.add_argument("--point", default=None)
     ap.add_argument("--kP", type=float)
@@ -1510,10 +1704,17 @@ def main():
     ap.add_argument("--bisect-depth", type=int, default=BISECT_DEPTH)
     ap.add_argument("--camp", default=None, help="workers: campaign.py for the workers and their chains")
     ap.add_argument("--dry-run", action="store_true", help="reopen: print what would be done, change nothing")
-    ap.add_argument("--force", action="store_true", help="reopen: also a run whose EARLY_STOP is a decay / runaway")
-    ap.add_argument("--queue-rank", type=int, default=None,
-                    help="reopen: NN of the todo entry (claim order; default: the rank of its archived done entry)")
+    ap.add_argument("--force", action="store_true", help="reopen: also a run whose EARLY_STOP is a decay / runaway, "
+                    "and also when the disk check refuses")
+    ap.add_argument("--cap", type=float, default=None, help="reopen: end of the automatic extensions (default "
+                    f"{SUBCRIT_STAT['cap']:g}); without --t-end: one extension step beyond the current end")
+    ap.add_argument("--queue-rank", type=int, default=None, help="reopen: NN of the todo entry (claim order; several "
+                    "runs: NN, NN+1, ... in the order given; default: the rank of its archived done entry)")
     a = ap.parse_args()
+    if a.more and a.what != "reopen":
+        ap.error(f"unrecognized arguments: {' '.join(a.more)}")
+    if a.cap is not None and a.what != "reopen":
+        ap.error("--cap is an option of reopen")
     if a.what in ("make", "extend", "assess", "plan", "lanes", "check-decay", "line-make", "line-advance", "e-ref",
                   "reopen"):
         {"make": make, "extend": extend, "assess": assess, "plan": plan, "lanes": lanes, "check-decay": check_decay,

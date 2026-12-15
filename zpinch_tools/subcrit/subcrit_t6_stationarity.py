@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-Subcritical tooling, test 6 (CPU): rules "stationarity-1" (2026-12-14), `campaign.py reopen`, line-advance safety.
-Copy: flucs/zpinch_tools/subcrit/subcrit_t6_stationarity.py.
-Usage: CAMPAIGN_PY=<branch campaign.py> python subcrit_t6_stationarity.py WORK      (WORK must not exist)
+Subcritical tooling, test 6 (CPU): subcritical rules (stationarity.RULES_VERSION), `campaign.py reopen`, line-advance safety.
+Usage: HOME=$(bash subcrit_mirror_home.sh DIR) CAMPAIGN_PY=<branch campaign.py> python subcrit_t6_stationarity.py WORK
+(WORK must not exist; the mirror HOME makes campaign.py import the tracked stationarity.py before it is deployed; not
+needed once it is). The home folder is never measured here: `du` is replaced by CAMPAIGN_TEST_DU.
 
 A  rules through `campaign.py assess` on synthetic 0..10000 runs (zp_analysis tests/test_stationarity.build_run;
    segments of 1000, real rules): plateau / ramp / two levels with many switches -> FINAL saturated (window from
@@ -17,6 +18,14 @@ B  reopen on a copy of runs/subcrit_test/t4_line/R (tiny-grid FINAL line members
    with outcome.stationarity.
 C  line-advance: a reopened current member never advances its line (line file unchanged); a next point that already
    exists pauses the line and creates nothing; advancing is idempotent (second and third calls change nothing).
+D  reopen --cap and the disk check (task 2026-12-15 section 1, 5):
+   D1 a run of 14000 R/vA fed segment by segment: cap 10000 -> one assess, FINAL "not settled (cap)", no extension (also
+      when its last records are missing); --cap 14000 reopens it in place -> 12000 -> 14000 -> FINAL at the new cap;
+      a settled run at its cap -> FINAL "saturated", and --cap alone leaves it alone
+   D2 cap in point.json (subcrit.cap, params.cap), refused below the new t_end, --cap of a queued run
+   D3 disk check with a fake du: fits / refused by 0.01 GB either side, dry run the same, queued runs counted, du fails /
+      times out / is missing -> refused, --force overrides
+   D4 several runs in one command: one du, ranks NN, NN+1; one refusal -> nothing changed; an interrupted reopen is completed
 """
 import hashlib
 import json
@@ -38,7 +47,8 @@ TEST_STAT = "20,10,40,5,1"
 
 def env(**kw):
     e = {k: v for k, v in os.environ.items() if not k.startswith("CAMPAIGN_TEST")}
-    e.update(PYTHONDONTWRITEBYTECODE="1", PYTHONWARNINGS="ignore", **kw)
+    e.update(dict(PYTHONDONTWRITEBYTECODE="1", PYTHONWARNINGS="ignore", CAMPAIGN_TEST_DU="echo 1048576",
+                  DISK_QUOTA_GB="150", DISK_RESERVE_GB="5"), **kw)
     return e
 
 
@@ -287,12 +297,223 @@ def part_c(R, work):
             f"{out2.splitlines()[-1][:120] if out2 else ''}")
 
 
+def _synthetic(root, rid, kind, seed, T, cap):
+    """a synthetic subcritical chain (segments of 1000) frozen under the current rules with the given cap."""
+    import test_stationarity as ts6
+    cm = sc.campaign()
+    run, _ = ts6.build_run(root, rid, kind, seed, T=T)
+    p = pj(run)
+    p.update(seg=1000.0, cadence="test", amplitude=1e-5, seed=257, gamma_damped=0.0, auto_extend=True, decay_check=True,
+             ic=dict(type="continuation", kick=None, donor=None, scale_fields=[1.0] * 4), subcrit=cm.subcrit_rules(300.0, cap))
+    p.pop("outcome", None)
+    cm.write_point(run, p)
+    return run
+
+
+def _cut_records(run, seg, n):
+    """drop the last n records of the segment's 0d (x10) and 1d files (a chain whose last output came early)."""
+    import netCDF4
+    for f, k in (("output.0d.nc", n), ("output.1d.nc", n)):
+        p = os.path.join(run, seg, f)
+        with netCDF4.Dataset(p) as a, netCDF4.Dataset(p + ".new", "w") as b:
+            def cp(x, y):
+                for nm, d in x.dimensions.items():
+                    y.createDimension(nm, None if d.isunlimited() else len(d))
+                for nm, v in x.variables.items():
+                    w = y.createVariable(nm, v.dtype, v.dimensions)
+                    if v.dimensions and x_unlim(v):
+                        w[:] = v[:v.shape[0] - k]
+                    else:
+                        w[...] = v[...]
+                y.setncatts({c: x.getncattr(c) for c in x.ncattrs()})
+                for nm, g in x.groups.items():
+                    cp(g, y.createGroup(nm))
+
+            def x_unlim(v):
+                return "time" in v.dimensions[0]
+            cp(a, b)
+        os.replace(p + ".new", p)
+
+
+def part_d(R, work):
+    sys.path.insert(0, AN)
+    sys.path.insert(0, os.path.join(AN, "tests"))
+    cm = sc.campaign()
+    G = 2.0 ** 30
+    # ------------------------------------------------------------------ D1: cap 10000, then 14000, in place
+    root = os.path.join(work, "D1")
+    run = _synthetic(root, "D-D-T1", "drift", 23, 14000.0, 10000.0)
+    later = os.path.join(work, "D1_later")
+    os.makedirs(later)
+    for s in ("t11000", "t12000", "t13000", "t14000"):
+        shutil.move(os.path.join(run, s), os.path.join(later, s))
+
+    def feed(*names):                       # "run" the added segments: the prepared data + a validated state
+        for s in names:
+            for f in os.listdir(os.path.join(later, s)):
+                if f != "input.toml":
+                    shutil.copy(os.path.join(later, s, f), os.path.join(run, s, f))
+            open(os.path.join(run, s, "state.nc"), "w").write("state\n")
+    open(os.path.join(run, "t10000", "state.nc"), "w").write("state\n")
+    early = run + "_early"
+    shutil.copytree(run, early)
+    _cut_records(early, "t10000", 5)
+    for r, what in ((early, "last records 5 R/vA early"), (run, "full records")):
+        rc, out = camp("assess", r, "--apply")
+        oc = pj(r).get("outcome") or {}
+        R.check(f"D1 cap 10000 ({what}): one assess -> FINAL 'not settled (cap)' with the failing tests, no segment added",
+                rc == 0 and oc.get("verdict") == "not settled (cap)" and "drift_dbx" in oc.get("open_reasons", []) and
+                os.path.exists(os.path.join(r, "FINAL")) and cm.seg_names(r)[-1] == "t10000" and
+                len(open(os.path.join(r, "assess.log")).read().splitlines()) == 1,
+                f"rc {rc}, {oc.get('verdict')}, {oc.get('open_reasons')}, last {cm.seg_names(r)[-1]}")
+    final10 = open(os.path.join(run, "FINAL")).read().strip()
+    rc, out = camp("reopen", run, "--t-end", "10000", "--cap", "10000")
+    R.check("D1 first reopen of it with t_end = cap = 10000 (its current end): queued again, no segment added", rc == 0 and
+            not os.path.exists(os.path.join(run, "FINAL")) and cm.seg_names(run)[-1] == "t10000", out[:160])
+    rc, out = camp("assess", run, "--apply")
+    R.check("D1 ... assessed once, FINAL 'not settled (cap)' again", rc == 0 and
+            pj(run)["outcome"]["verdict"] == "not settled (cap)" and cm.seg_names(run)[-1] == "t10000", out[-200:])
+    h = tree_hash(run)
+    rc, out = camp("reopen", run, "--t-end", "10000", "--cap", "10000")
+    R.check("D1 third call with the same T and cap: nothing to do", rc == 0 and "nothing to do" in out and tree_hash(run) == h, out[:200])
+    rc, out = camp("reopen", run, "--cap", "14000")
+    p = pj(run)
+    R.check("D1 reopen --cap 14000: in place, one extension step (t11000, t12000), caps and old outcome in history",
+            rc == 0 and cm.seg_names(run)[-2:] == ["t11000", "t12000"] and not os.path.exists(os.path.join(run, "FINAL")) and
+            p["subcrit"]["cap"] == p["subcrit"]["params"]["cap"] == 14000.0 and p["history"][-1]["cap_before"] == 10000.0 and
+            p["history"][-1]["cap"] == 14000.0 and p["history"][-1]["outcome"]["verdict"] == "not settled (cap)" and
+            "outcome" not in p and 'restart_from = "../t10000/state.nc"' in
+            open(os.path.join(run, "t11000", "input.toml")).read(), out.splitlines()[0][:260] if out else "")
+    feed("t11000", "t12000")
+    rc, out = camp("assess", run, "--apply")
+    R.check("D1 at 12000: EXTEND to 14000 (exit 10)", rc == 10 and cm.seg_names(run)[-1] == "t14000", out[-160:])
+    feed("t13000", "t14000")
+    rc, out = camp("assess", run, "--apply")
+    oc = pj(run).get("outcome") or {}
+    R.check("D1 at the new cap 14000: FINAL 'not settled (cap)'", rc == 0 and oc.get("verdict") == "not settled (cap)" and
+            cm.seg_names(run)[-1] == "t14000" and "cap 14000" in open(os.path.join(run, "FINAL")).read(), out[-200:])
+    R.info("D1 FINAL at cap 10000: " + final10[-230:])
+    P = _synthetic(root, "D-P-T1", "plateau", 21, 10000.0, 10000.0)
+    open(os.path.join(P, "t10000", "state.nc"), "w").write("state\n")
+    rc, out = camp("assess", P, "--apply")
+    fin = open(os.path.join(P, "FINAL")).read()
+    R.check("D1 settled at cap 10000: one assess -> FINAL 'settled' (outcome saturated), no segment added", rc == 0 and
+            pj(P)["outcome"]["verdict"] == "saturated" and ": settled; FINAL" in fin and cm.seg_names(P)[-1] == "t10000", fin[-120:])
+    h = tree_hash(P)
+    rc, out = camp("reopen", P, "--cap", "14000")
+    R.check("D1 settled run: --cap alone changes nothing", rc == 0 and "nothing to do" in out and tree_hash(P) == h, out[:160])
+    # ------------------------------------------------------------------ D2: cap in point.json
+    root = os.path.join(work, "D2", "R")
+    shutil.copytree(T4, root)
+    run = os.path.join(root, "T4-B04-T1")
+    h = tree_hash(root)
+    rc, out = camp("reopen", run, "--t-end", "40", "--cap", "30")
+    R.check("D2 cap below the new t_end: refused, nothing changed", rc != 0 and "below the run's new t_end" in out and
+            tree_hash(root) == h, out[-160:])
+    rc, out = camp("reopen", run, "--t-end", "10", "--cap", "15")
+    R.check("D2 cap below the current end (20): refused, nothing changed", rc != 0 and "below the run's new t_end 20" in out and
+            tree_hash(root) == h, out[-160:])
+    rc, out = camp("reopen", run, "--t-end", "40", "--cap", "40", "--dry-run")
+    R.check("D2 the dry run shows the cap", rc == 0 and "to t_end 40, cap 40," in out and tree_hash(root) == h, out[:150])
+    rc, out = camp("reopen", run, "--t-end", "40", "--cap", "40")
+    s = pj(run)["subcrit"]
+    R.check("D2 cap written to subcrit.cap and subcrit.params.cap", rc == 0 and s["cap"] == 40.0 and s["params"]["cap"] == 40.0)
+    h = tree_hash(root)
+    rc, out = camp("reopen", run, "--t-end", "40")
+    R.check("D2 again without --cap: no-op, the cap stays", rc == 0 and tree_hash(root) == h, out[:160])
+    rc, out = camp("reopen", run, "--t-end", "40", "--cap", "60")
+    s = pj(run)
+    R.check("D2 another --cap on the queued run: applied, recorded, nothing else", rc == 0 and s["subcrit"]["cap"] == 60.0 and
+            s["subcrit"]["params"]["cap"] == 60.0 and s["history"][-1]["cap"] == 60.0 and len(s["history"]) == 1 and
+            cm.seg_names(run)[-1] == "t0040", out[:200])
+    rc, out = camp("reopen", run, "--t-end", "40", "--cap", "30")
+    R.check("D2 queued run, cap below its planned end: refused", rc != 0 and pj(run)["subcrit"]["cap"] == 60.0, out[-120:])
+    # ------------------------------------------------------------------ D3: disk check
+    root = os.path.join(work, "D3", "R")
+    shutil.copytree(T4, root)
+    A, B = (os.path.join(root, x) for x in ("T4-B04-T1", "T4-B05-T1"))
+
+    def growth(run, cap):                   # independent: bytes of the non-state files per segment of 10 R/vA
+        ss = [x for x in cm.seg_names(run) if os.path.exists(os.path.join(run, x, "SEG_OK"))]
+        fs = [os.path.join(run, x, f) for x in ss for f in os.listdir(os.path.join(run, x)) if not f.startswith("state")]
+        per = max(sum(os.path.getsize(f) for f in fs), sum(512 * os.stat(f).st_blocks for f in fs)) / len(ss)
+        return (cap - int(ss[-1][1:])) / 10.0 * per
+    gA, gB = growth(A, 10000.0), growth(B, 10000.0)
+    R.check("D3 projected growth = independent estimate from the file sizes", abs(cm.disk_growth(A, pj(A), 10000.0)[0] - gA) < 1.0,
+            f"{gA / G:.3f} GB to cap 10000")
+
+    def du(used_bytes):
+        return f"echo {int(used_bytes / 1024)}"
+    edge = 145.0 * G - gA                   # usage that leaves exactly the reserve of 5 GB
+    cmd = ("reopen", A, "--t-end", "40", "--cap", "10000")
+    h = tree_hash(root)
+    for extra in (("--dry-run",), ()):
+        rc, out = camp(*cmd, *extra, CAMPAIGN_TEST_DU=du(edge + 0.01 * G))
+        R.check(f"D3 0.01 GB too much{' (dry run)' if extra else ''}: refused with the numbers, nothing changed", rc != 0 and
+                "does not fit" in out and "of 150 GB" in out and tree_hash(root) == h, out.splitlines()[-2][:260])
+    for du_cmd, kw, txt in (("false", {}, "failed (exit 1"), ("sleep 20", dict(DISK_DU_TIMEOUT="0.5"), "more than 0.5 s"),
+                            ("no_such_du", {}, "failed ("), ("echo garbage", {}, "failed (exit 0")):
+        if du_cmd == "sleep 20":             # the folder argument must not end the sleep at once
+            sl = os.path.join(work, "slow_du.sh")
+            open(sl, "w").write("sleep 20\n")
+            du_cmd = f"bash {sl}"
+        rc, out = camp(*cmd, CAMPAIGN_TEST_DU=du_cmd, **kw)
+        R.check(f"D3 du '{os.path.basename(du_cmd)}': refused (usage unknown), nothing changed", rc != 0 and txt in out and
+                "usage unknown" in out and tree_hash(root) == h, out.splitlines()[-2][-200:])
+    rc, out = camp(*cmd, "--dry-run", CAMPAIGN_TEST_DU=du(edge - 0.01 * G))
+    R.check("D3 0.01 GB to spare, dry run: fits, projection shown, nothing changed", rc == 0 and ": fits" in out and
+            tree_hash(root) == h, [x for x in out.splitlines() if ": fits" in x][-1][:230])
+    rc, out = camp(*cmd, CAMPAIGN_TEST_DU=du(edge - 0.01 * G))
+    R.check("D3 0.01 GB to spare: reopened", rc == 0 and pj(A)["subcrit"]["cap"] == 10000.0, out[-100:])
+    h = tree_hash(root)
+    cmd = ("reopen", B, "--t-end", "40", "--cap", "10000")
+    rc, out = camp(*cmd, CAMPAIGN_TEST_DU=du(145.0 * G - gB - 0.5 * gA))
+    R.check("D3 the run queued before is counted up to its cap: the second one no longer fits", rc != 0 and
+            "1 already queued" in out and tree_hash(root) == h, out.splitlines()[-2][:230])
+    rc, out = camp(*cmd, CAMPAIGN_TEST_DU=du(145.0 * G - gB - gA - 0.01 * G))
+    R.check("D3 ... and fits when both do", rc == 0 and os.path.exists(os.path.join(root, "queue", "todo", "T1", "00_T4-B05-T1")))
+    rc, out = camp("reopen", os.path.join(root, "T4-B03.75-T1"), "--t-end", "40", "--force", CAMPAIGN_TEST_DU="false")
+    R.check("D3 --force: reopened in spite of the disk check, which is still printed", rc == 0 and "OVERRIDDEN (--force)" in out and
+            not os.path.exists(os.path.join(root, "T4-B03.75-T1", "FINAL")), out[-200:])
+    # ------------------------------------------------------------------ D4: several runs, interrupted reopen
+    root = os.path.join(work, "D4", "R")
+    shutil.copytree(T4, root)
+    A, B, D = (os.path.join(root, x) for x in ("T4-B04-T1", "T4-B05-T1", "T4-B03.5-T1"))
+    cnt = os.path.join(work, "du_calls")
+    fake = os.path.join(work, "fake_du.sh")
+    open(fake, "w").write(f"echo x >> {cnt}\necho 1048576\n")
+    h = tree_hash(root)
+    rc, out = camp("reopen", A, D, B, "--t-end", "40", "--cap", "40", "--queue-rank", "1")
+    R.check("D4 one of three refused (decayed): nothing changed", rc != 0 and "EARLY_STOP" in out and tree_hash(root) == h, out[-200:])
+    rc, out = camp("reopen", B, A, "--t-end", "40", "--cap", "40", "--queue-rank", "1", CAMPAIGN_TEST_DU=f"bash {fake}")
+    td = sorted(os.listdir(os.path.join(root, "queue", "todo", "T1")))
+    R.check("D4 two runs: ranks 01, 02 in the order given, one du", rc == 0 and td == ["01_T4-B05-T1", "02_T4-B04-T1"] and
+            len(open(cnt).read().split()) == 1, f"{td}; du called {len(open(cnt).read().split())}x")
+    root = os.path.join(work, "D4b", "R")
+    shutil.copytree(T4, root)
+    A = os.path.join(root, "T4-B04-T1")
+    code = ("import importlib.util, sys\n"
+            f"s = importlib.util.spec_from_file_location('campaign', {CAMP!r}); m = importlib.util.module_from_spec(s)\n"
+            "s.loader.exec_module(m)\n"
+            "def boom(*a): raise KeyboardInterrupt\n"
+            "m.add_segments = boom\n"
+            f"sys.argv = ['campaign.py', 'reopen', {A!r}, '--t-end', '40', '--cap', '40']\nm.main()\n")
+    pr = subprocess.run([sc.VENV_PY, "-c", code], capture_output=True, text=True, env=env())
+    cut = pr.returncode != 0 and "history" in pj(A) and os.path.exists(os.path.join(A, "FINAL"))
+    rc, out = camp("reopen", A, "--t-end", "40", "--cap", "40")
+    q = os.path.join(root, "queue")
+    R.check("D4 reopen interrupted after point.json: the rerun completes it (FINAL, segments, queue)", cut and rc == 0 and
+            not os.path.exists(os.path.join(A, "FINAL")) and cm.seg_names(A)[-1] == "t0040" and len(pj(A)["history"]) == 1 and
+            os.path.exists(os.path.join(q, "todo", "T1", "00_T4-B04-T1")) and
+            not os.path.exists(os.path.join(q, "done", "00_T4-B04-T1")), f"interrupted {cut}; {out.splitlines()[0][:200] if out else ''}")
+
+
 def main(work):
     if os.path.exists(work):
         raise SystemExit(f"{work} exists")
     os.makedirs(work)
     R = sc.Report("test 6 (stationarity rules, reopen, line safety)")
-    for f in (part_a, part_b, part_c):
+    for f in (part_a, part_b, part_c, part_d):
         try:
             f(R, work)
         except Exception as e:                      # noqa: BLE001

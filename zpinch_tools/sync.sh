@@ -28,6 +28,9 @@ stage3e/e_analyse.py
 review/stageA_fixes/compare_before_after.py review/stageA_fixes/compare_before_after.txt
 review/stageA_fixes/pilot_cost_disk.py review/stageA_fixes/pilot_cost_disk.txt review/stageA_fixes/pilot_reopen_dryrun.txt
 review/stageA_fixes/pilot_reopen_plan.txt
+review/subcrit_fix2/pilot_switch_table.py review/subcrit_fix2/pilot_switch_table.txt
+review/subcrit_fix2/pilot_makespan.py review/subcrit_fix2/pilot_makespan.txt
+review/subcrit_fix2/pilot_reopen_dryrun.txt review/subcrit_fix2/pilot_reopen_commands.txt
 stage4b/compare_4b.py stage4b/make_inputs.py stage4b/test_kperp_bins.py stage4b/overhead_4b.py
 stage4b/verify/verify.txt stage4b/lanetest3/run.sh
 stage4b/verify/V1_spec_T1/input.toml stage4b/verify/V2_lx8pi/input.toml stage4b/verify/V3_signtest/input.toml

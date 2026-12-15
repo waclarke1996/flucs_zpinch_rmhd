@@ -381,17 +381,25 @@ def numbers(D):
 def a8(D, N, P):
     """A8: stationarity.assess_subcrit on the run's whole data (the window the subcritical rules would choose and the
     settled / not-settled verdict with its tests), plus the quarter means of Q and max_y dBx over the Stage A
-    statistics window. prod4: not applicable (their own assess rules)."""
+    statistics window. The rules are the ones frozen into the run (point.json subcrit.params, named subcrit.rules), as
+    campaign.py assess uses them; a run without them: the module's defaults (rules_source says which).
+    prod4: not applicable (their own assess rules)."""
     meta = D["meta"]
     if meta["kind"] != "subcrit":
         N["A8"] = dict(value="n/a (prod4: assess rules)")
         return
     st = mods()["st"]
     sr = dict(t0d=D["t0"], q=D["Q"], t=D["t1"], dbx=D["dbx_max"], dbx1sq=D["dbx1sq"], c3abs=np.abs(D["c_B"][:, 2]))
-    tsm = float((meta["cfg"].get("subcrit") or {}).get("t_stat_min", 0.0))
-    r = st.assess_subcrit(sr, tsm)
+    sub = meta["cfg"].get("subcrit") or {}
+    tsm = float(sub.get("t_stat_min", 0.0))
+    if sub.get("params"):
+        r = st.assess_subcrit(sr, tsm, sub["params"], sub.get("rules", "unnamed rules"))
+        src = "frozen in the run (point.json subcrit.params)"
+    else:
+        r = st.assess_subcrit(sr, tsm)
+        src = "current defaults of stationarity.py (no subcrit.params in point.json)"
     w0, w1 = meta["window"]
-    N["A8"] = dict(st.jsonable(r), verdict=st.why(r), t_stat_min=tsm,
+    N["A8"] = dict(st.jsonable(r), verdict=st.why(r), t_stat_min=tsm, rules_source=src,
                    quarters_stat_window=st.jsonable(dict(window=[w0, w1], Q=st.quarter_means(sr["t0d"], sr["q"], w0, w1),
                                                          dbx=st.quarter_means(sr["t"], sr["dbx"], w0, w1))),
                    source="stationarity.assess_subcrit (runs/tools/stationarity.py) on all the run's records")
@@ -415,7 +423,7 @@ def write(run, D, N, P, opts):
     meta["A1_decay_checks"] = a1(meta)["decay_checks"]
     a8n = N.get("A8") or {}
     meta.update(a8_verdict=a8n.get("verdict", a8n.get("value")), a8_window=a8n.get("window"),
-                a8_rules=a8n.get("rules_version"))
+                a8_rules=a8n.get("rules_version"), a8_rules_source=a8n.get("rules_source"), a8_rule_values=a8n.get("rules"))
     fl = figs.run_figures(D, N, P, meta, os.path.join(out, "figs"), st, opts.get("pdf", False))
     # data/: tables not in a figure CSV
     if "A6_terraces" in N:
@@ -486,8 +494,10 @@ def readme(meta, opts, figlist):
          f"window: [{meta['window'][0]:g}, {meta['window'][1]:g}]  ({meta['window_source']})"
          + (f"  t_sat {meta['t_sat']:.2f}" if meta.get('t_sat') is not None and np.isfinite(meta['t_sat']) else ""),
          f"cache: {meta.get('cache')}",
-         f"A8 stationarity (subcritical rules {meta.get('a8_rules', 'n/a')}): {meta.get('a8_verdict', 'n/a')}"
+         f"A8 stationarity (subcritical rules {meta.get('a8_rules') or 'n/a'}): {meta.get('a8_verdict', 'n/a')}"
          + (f"  window [{meta['a8_window'][0]:g}, {meta['a8_window'][1]:g}]" if meta.get("a8_window") else ""),
+         *([f"A8 rules: {meta['a8_rules_source']}: " + ", ".join(f"{k} {v:g}" for k, v in meta["a8_rule_values"].items())]
+           if meta.get("a8_rule_values") else []),
          "imported code: " + "; ".join(f"{k} {pc[k + '_file']} md5 {pc[k + '_md5']}" for k in ("campaign", "fa", "ts", "zr", "st")),
          f"campaign.py repo copy md5 {pc['campaign_repo_md5']} ({'same' if pc['campaign_repo_md5'] == pc['campaign_md5'] else 'DIFFERS'})",
          f"readers {pc['readers_file']} md5 {pc['readers_md5']}",

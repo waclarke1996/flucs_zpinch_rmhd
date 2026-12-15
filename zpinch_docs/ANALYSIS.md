@@ -65,7 +65,7 @@ runs/analysis/<campaign>/<run_id>/
 runs/analysis/<campaign>/_campaign/
     summary.csv             one row per run: A1 identifiers, window, verdict, A3-A7 scalars (incl. outcome streamer_trend),
                             A6 error block length / number of blocks / few_blocks flag, A8 (a8_verdict, a8_settled,
-                            a8_window0/1, a8_failing, a8_tau, a8_n_tau, drift z / change, switches, MSER points)
+                            a8_rules, a8_rules_source, a8_window0/1, a8_failing, a8_tau, a8_n_tau, drift z / change, switches, MSER points)
     flux_table_stageA.csv   prod4-type runs: make_flux_table.py's columns (Q_tot = Q/Q_MHD x Q_MHD, Q_MHD = (2 kb kP)^1.5;
                             window = the assess window, not make_flux_table's MSER window) + two-state columns
     figs/C1_dbx_vs_kb       <max_y dB_x> (+- error) and n vs kappa_beta per kappa_P; marker = origin (line / kick E1 /
@@ -130,7 +130,7 @@ Footer stamp of every figure: run id, window, flucs git of the run, analysis git
 | A7 | for \|c_k(B)\|², k = 1..4, native 1d records in the window: ρ(s) of the mean-subtracted series (FFT, biased, as zr); τ_1/e (linear interpolation), τ_int = ∫₀^{T*} ρ ds (trapezoid), T* = first zero of ρ; `short_window` if T_window < 20 τ_int | `stationarity.memory_times` (single implementation, also used by the subcritical rules) |
 | A8 | subcritical runs: `stationarity.assess_subcrit` on all the run's records (§4a): window, settled / not settled with the failing tests, MSER points, τ_int (Q, \|c_1\|²), window / τ_int, halves drift z of Q and max_y B, switches, quarter means ± errors of Q and max_y B (A8 window and statistics window), shape trend; prod4: "n/a" | campaign.py subcritical assess (same function) |
 
-## 4a. A8: subcritical stationarity rules (`runs/tools/stationarity.py`, RULES_VERSION "stationarity-1 (2026-12-14)")
+## 4a. A8: subcritical stationarity rules (`runs/tools/stationarity.py`, RULES_VERSION "stationarity-2 (2026-12-15)")
 
 Agreed with Will 2026-12-14; the same function decides the subcritical campaign's extensions (RUNNING_FLUCS.md §9a).
 Series: Q/Q_MHD (0d), max_y B and \|c_1(B)\|² (1d). Window [t_w, t_end]: t_w = the latest of t_stat_min and the MSER
@@ -138,8 +138,13 @@ truncation points (`zpinch_runtools.mser_truncation`, MSER-b, the prod4 flux tab
 records from t_stat_min on; capped at half that series, cap flagged) of Q, max_y B and ln\|c_1(B)\|² (floored at 1e-6 ×
 median). Tests, all needed for "settled": length ≥ 3000 R/v_A; length ≥ 20 τ_int, τ_int = max over Q and \|c_1\|² (A7
 estimator; undefined fails); halves (`zr.drift_z` on the 0.1 grid) Q: \|z\| ≤ 3 or \|rel\| ≤ 10 %, max_y B: \|z\| ≤ 3 or
-\|change\| ≤ 0.05; switches: running median of max_y B over 50 R/v_A (records, centred), zig-zag legs > 0.5 between
-turning points; ≥ 1 leg = intermittent, then ≥ 10 needed. Reported only: quarter means, shape trend (halves z of
+\|change\| ≤ 0.05; switches: running median of max_y B over 50 R/v_A (records, centred), zig-zag legs > 0.75 between
+turning points, counted only if the median stays > 0.75 from the last turning point for ≥ 100 R/v_A (`min_dwell`; a turning
+point's level = the furthest one held ≥ 50 R/v_A, `turn_hold`); ≥ 2 legs = intermittent, then ≥ 10 needed; a single leg is
+a drift or a transition (drift tests). Faster swings are not switches. ("stationarity-1": > 0.5, no dwell, 1 leg enough.)
+Rules used: the ones frozen into the run (point.json `subcrit.params`, named `subcrit.rules`), else the module's defaults;
+numbers.json A8 `rules_version`, `rules` (all values) and `rules_source`, README.txt and summary.csv (a8_rules,
+a8_rules_source) say which. Reported only: quarter means, shape trend (halves z of
 \|c_1\|² and \|c_3\|/\|c_1\|). Self-test: `python runs/tools/stationarity.py --selftest`.
 
 ## 5. Verification (2026-12-11, analysis @ branch `analysis`)

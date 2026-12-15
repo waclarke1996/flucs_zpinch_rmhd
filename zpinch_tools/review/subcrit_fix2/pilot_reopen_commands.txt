@@ -1,0 +1,32 @@
+# Deploy + reopen of runs/subcrit_pilot to t = 1e4 (--cap 10000). For Will, after the review; run step by step.
+W=~/flucs_work; F=$W/flucs; PY=$W/.venv/bin/python; C=$W/runs/stage4a/campaign.py; P=$W/runs/subcrit_pilot
+
+# 1. merge and push
+git -C $F push mine subcrit-rules
+git -C $F checkout zpinch && git -C $F merge --no-ff subcrit-rules -m "Merge subcrit-rules" && git -C $F push mine zpinch
+
+# 2. deploy the tracked copies (BEFORE any sync.sh)
+cp $F/zpinch_tools/stage4a/campaign.py $F/zpinch_tools/stage4a/chain_run.sh $W/runs/stage4a/
+cp $F/zpinch_tools/tools/stationarity.py $W/runs/tools/
+$PY $W/runs/tools/stationarity.py --selftest | tail -1        # 16 PASS 0 FAIL
+
+# 3. sync (must change nothing)
+bash $F/zpinch_tools/sync.sh && git -C $F status --short -uno  # "0 refused/missing", then no files listed
+
+# 4. the 14 runs, in queue order
+R=$(for r in L04-B07-T1 L04-B08-T1 K-P04B03-E1-T1 L04-B03-T1 L04-B02-T1 K-P04B03-E03-T1 L04-B05-T1 L04-B06-T1 \
+    K-P04B05-E1-T2 K-P04B05-E03-T1 L04-B04-T1 L04-B01-T1 K-P04B05-E1-T1 L04-B00-T1; do echo $P/$r; done)
+export DISK_QUOTA_GB=150                                      # your real quota in GiB (150 decimal GB = 139.7)
+$PY $C reopen $R --t-end 10000 --cap 10000 --queue-rank 1 --dry-run   # ~3 min (du); last line must end in "fits"
+$PY $C reopen $R --t-end 10000 --cap 10000 --queue-rank 1
+ls $P/queue/todo/T1 $P/queue/todo/T2                          # 13 entries + 1 (09_K-P04B05-E1-T2)
+
+# 5. workers: the three H200 first, the A100 only when they have claimed their runs
+$PY $C workers $P --workers h200:3,a100:1 | tee $W/runs/review/subcrit_fix2/workers.txt
+grep -- '--gpu h200' $W/runs/review/subcrit_fix2/workers.txt | bash
+ls $P/queue/claimed                                           # wait for: K-P04B05-E1-T2, L04-B07-T1, L04-B08-T1
+grep -- '--gpu a100' $W/runs/review/subcrit_fix2/workers.txt | bash
+
+# 6. progress (first copy the 15 Dec subcrit_status.py over ~/flucs_work/subcrit_status.py, which is the 9 Dec version)
+$PY $W/subcrit_status.py $P
+$W/queue.sh status
