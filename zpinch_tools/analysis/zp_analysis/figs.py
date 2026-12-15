@@ -55,6 +55,26 @@ def shade(ax, w, label=True):
     ax.axvspan(w[0], w[1], color=WIN, zorder=0, label="statistics window" if label else None)
 
 
+def shade_a8(ax, w, label=True):
+    """the window the subcritical stationarity rules (A8) would choose: a band along the top of the panel + its start."""
+    if not w:
+        return
+    ax.axvspan(w[0], w[1], ymin=0.96, ymax=1.0, color=C[5], alpha=0.8, lw=0, zorder=3,
+               label="A8 window (stationarity rules)" if label else None)
+    ax.axvline(w[0], color=C[5], lw=0.8, ls="--", zorder=3)
+
+
+def plot_q_log(ax, t, q, **kw):
+    """Q/Q_MHD against time on a log axis (Will 2026-12-14): non-positive values masked, their count in the label."""
+    q = np.asarray(q, float)
+    bad = ~(q > 0)
+    lab = kw.pop("label", "Q/Q_MHD")
+    nb = int(np.count_nonzero(bad & np.isfinite(q)))
+    ax.plot(t, np.where(bad, np.nan, q), label=lab + (f" ({nb} values <= 0 masked)" if nb else ""), **kw)
+    ax.set_yscale("log")
+    return nb
+
+
 def _logy_if_wide(ax, y):
     y = np.asarray(y)
     y = y[np.isfinite(y) & (y > 0)]
@@ -70,13 +90,13 @@ def run_figures(D, N, P, meta, out, stamp, pdf=False):
     # ---------------- A2: 0d histories
     fig, ax = plt.subplots(4, 1, figsize=(8, 8.5), sharex=True)
     shade(ax[0], w)
-    ax[0].plot(t0, D["Q"], color=C[0], lw=0.6, label="Q/Q_MHD")
+    shade_a8(ax[0], P.get("a8_window"))
+    plot_q_log(ax[0], t0, D["Q"], color=C[0], lw=0.6)
     if "lab" in P:
         ax[0].fill_between(P["tg"], 0, 1, where=P["lab"] == 1, color=C[1], alpha=0.25,
                            transform=ax[0].get_xaxis_transform(), label="two-state high", lw=0)
         ax[0].fill_between(P["tg"], 0, 1, where=P["lab"] == -1, color=C[2], alpha=0.20,
                            transform=ax[0].get_xaxis_transform(), label="two-state low", lw=0)
-    _logy_if_wide(ax[0], D["Q"])
     ax[0].set_ylabel("Q/Q_MHD")
     ax[0].legend(loc="upper right", ncol=3)
     ax[1].plot(t0, D["E0"], color=C[0], label="E")
@@ -103,11 +123,14 @@ def run_figures(D, N, P, meta, out, stamp, pdf=False):
             cols[k] = D[k]
     if "lab" in P:
         cols.update(t_grid=P["tg"], two_state_label=P["lab"])
+    if P.get("a8_window"):
+        cols["a8_window"] = list(P["a8_window"])
     fl.append(finish(fig, out, "A2_history_0d", stamp, cols, pdf))
 
     # ---------------- A2: 1d histories
     fig, ax = plt.subplots(3, 1, figsize=(8, 7.5), sharex=True)
     shade(ax[0], w)
+    shade_a8(ax[0], P.get("a8_window"))
     ax[0].plot(t1, D["dbx_max"], color=C[0], label="max_y dB_x")
     ax[0].plot(t1, -D["dbx_min"], color=C[1], label="-min_y dB_x")
     top = np.nanmax([np.nanmax(D["dbx_max"]), np.nanmax(-D["dbx_min"]), 1.0])
@@ -137,6 +160,8 @@ def run_figures(D, N, P, meta, out, stamp, pdf=False):
         cols["E_turb_over_ref"] = D["E_turb"] / ref
     if dc:
         cols.update(check_t=[x[0] for x in dc], check_verdict=np.array([x[1] for x in dc], dtype=object))
+    if P.get("a8_window"):
+        cols["a8_window"] = list(P["a8_window"])
     fl.append(finish(fig, out, "A2_history_1d", stamp, cols, pdf))
 
     # ---------------- A2: harmonics, phase, upar/B ratio
@@ -330,6 +355,23 @@ def run_figures(D, N, P, meta, out, stamp, pdf=False):
 
 
 # ============================================================================================== campaign
+TIER_FILL = {"T1": True, "T2": False}       # T1 filled, T2 open markers (campaign figures); other tiers filled
+
+
+def _filled(r):
+    return TIER_FILL.get(r.get("tier"), True)
+
+
+def _tier_legend(a):
+    """proxy legend entries for the tier fill (appended to the axes' handles)."""
+    from matplotlib.lines import Line2D
+    h, l = a.get_legend_handles_labels()
+    h += [Line2D([], [], marker="o", ls="", color=GREY, mfc=GREY, ms=5),
+          Line2D([], [], marker="o", ls="", color=GREY, mfc="none", ms=5)]
+    l += ["T1 (filled)", "T2 (open)"]
+    return h, l
+
+
 ORIGIN_MARK = {"line": ("o", C[0]), "kick E1": ("s", C[1]), "kick E0.3": ("D", C[2]), "prod4": ("^", C[6]),
                "continuation": ("v", C[3]), "other": ("x", GREY)}
 
@@ -351,17 +393,21 @@ def campaign_figures(rows, lines, out, stamp, pdf=False):
 
     def scatter_by_origin(a, sel, ykey, ekey=None, lab=True):
         for org, (mk, col) in ORIGIN_MARK.items():
-            s = [r for r in sel if r["origin"] == org and r.get(ykey) is not None]
-            if not s:
-                continue
-            x = [r["kb"] for r in s]
-            yv = [r[ykey] for r in s]
-            ye = [r.get(ekey) or 0 for r in s] if ekey else None
-            a.errorbar(x, yv, yerr=ye, fmt=mk, color=col, ms=5, lw=0.8, label=org if lab else None, capsize=2)
+            for fill in (True, False):
+                s = [r for r in sel if r["origin"] == org and r.get(ykey) is not None and _filled(r) == fill]
+                if not s:
+                    continue
+                x = [r["kb"] for r in s]
+                yv = [r[ykey] for r in s]
+                ye = [r.get(ekey) or 0 for r in s] if ekey else None
+                a.errorbar(x, yv, yerr=ye, fmt=mk, color=col, mfc=col if fill else "none", ms=5, lw=0.8,
+                           label=org if (lab and fill) or (lab and not any(_filled(r) for r in sel
+                                                                            if r["origin"] == org)) else None,
+                           capsize=2)
 
     # C1: <max_y dBx> and n vs kb
     fig, ax = panels()
-    cols = {k: [r.get(k) for r in rows] for k in ("run_id", "origin", "kP", "kb", "dbx_max", "dbx_max_err", "n")}
+    cols = {k: [r.get(k) for r in rows] for k in ("run_id", "origin", "tier", "kP", "kb", "dbx_max", "dbx_max_err", "n")}
     for i, kp in enumerate(kps):
         a = ax.flat[i]
         sel = [r for r in rows if r["kP"] == kp]
@@ -379,48 +425,56 @@ def campaign_figures(rows, lines, out, stamp, pdf=False):
         a.set_ylabel("<max_y dB_x> (bars), n (dash)")
         for n in range(0, 6):
             a.axhline(n, color=GREY, lw=0.3, ls=":")
-    ax.flat[0].legend(loc="best")
+    ax.flat[0].legend(*_tier_legend(ax.flat[0]), loc="best")
     fig.tight_layout(rect=(0, 0.03, 1, 1))
     fl.append(finish(fig, out, "C1_dbx_vs_kb", stamp, cols, pdf))
 
     # C2: <Q/Q_MHD> vs kb coloured by n
     fig, ax = panels()
-    cols = {k: [r.get(k) for r in rows] for k in ("run_id", "origin", "kP", "kb", "Q", "Q_err", "n")}
+    cols = {k: [r.get(k) for r in rows] for k in ("run_id", "origin", "tier", "kP", "kb", "Q", "Q_err", "n")}
     ns = sorted({r["n"] for r in rows if r.get("n") is not None})
     for i, kp in enumerate(kps):
         a = ax.flat[i]
         for n in ns:
-            s = [r for r in rows if r["kP"] == kp and r.get("n") == n and r.get("Q") is not None]
-            if s:
-                a.errorbar([r["kb"] for r in s], [r["Q"] for r in s], yerr=[r["Q_err"] or 0 for r in s], fmt="o",
-                           color=C[min(n, 7)], ms=5, lw=0.8, capsize=2, label=f"n = {n}" if i == 0 else None)
+            for fill in (True, False):
+                s = [r for r in rows if r["kP"] == kp and r.get("n") == n and r.get("Q") is not None and _filled(r) == fill]
+                if s:
+                    a.errorbar([r["kb"] for r in s], [r["Q"] for r in s], yerr=[r["Q_err"] or 0 for r in s], fmt="o",
+                               color=C[min(n, 7)], mfc=C[min(n, 7)] if fill else "none", ms=5, lw=0.8, capsize=2,
+                               label=f"n = {n}" if (i == 0 and fill) else None)
         a.set_xscale("log")
         a.set_yscale("log")
         a.set_title(f"kappa_P = {kp:g}", fontsize=8)
         a.set_xlabel("kappa_beta")
         a.set_ylabel("<Q/Q_MHD>")
-    fig.legend(loc="upper right", ncol=len(ns), fontsize=7)
+    fig.legend(*_tier_legend(ax.flat[0]), loc="upper right", ncol=len(ns) + 2, fontsize=7)
     fig.tight_layout(rect=(0, 0.03, 1, 0.95))
     fl.append(finish(fig, out, "C2_Q_vs_kb_by_n", stamp, cols, pdf))
 
     # C3: <Q/Q_MHD> vs <max_y dBx>
     fig, a = plt.subplots(1, 1, figsize=(6, 4.2))
-    cols = {k: [r.get(k) for r in rows] for k in ("run_id", "origin", "kP", "kb", "dbx_max", "dbx_max_err", "Q", "Q_err")}
+    cols = {k: [r.get(k) for r in rows] for k in ("run_id", "origin", "tier", "kP", "kb", "dbx_max", "dbx_max_err", "Q",
+                                                  "Q_err")}
     for org, (mk, col) in ORIGIN_MARK.items():
-        s = [r for r in rows if r["origin"] == org and r.get("Q") is not None and r.get("dbx_max") is not None]
-        if s:
-            a.errorbar([r["dbx_max"] for r in s], [r["Q"] for r in s], xerr=[r["dbx_max_err"] or 0 for r in s],
-                       yerr=[r["Q_err"] or 0 for r in s], fmt=mk, color=col, ms=5, lw=0.8, capsize=2, label=org)
+        labelled = False
+        for fill in (True, False):
+            s = [r for r in rows if r["origin"] == org and r.get("Q") is not None and r.get("dbx_max") is not None
+                 and _filled(r) == fill]
+            if s:
+                a.errorbar([r["dbx_max"] for r in s], [r["Q"] for r in s], xerr=[r["dbx_max_err"] or 0 for r in s],
+                           yerr=[r["Q_err"] or 0 for r in s], fmt=mk, color=col, mfc=col if fill else "none", ms=5,
+                           lw=0.8, capsize=2, label=None if labelled else org)
+                labelled = True
     a.set_yscale("log")
     a.set_xlabel("<max_y dB_x>")
     a.set_ylabel("<Q/Q_MHD>")
-    a.legend(loc="best")
+    a.legend(*_tier_legend(a), loc="best")
     fig.tight_layout(rect=(0, 0.04, 1, 1))
     fl.append(finish(fig, out, "C3_Q_vs_dbx", stamp, cols, pdf))
 
     # C4: ky = 2 tau_int and rms residual vs kb
     fig, ax = plt.subplots(1, 2, figsize=(10, 3.8))
-    cols = {k: [r.get(k) for r in rows] for k in ("run_id", "origin", "kP", "kb", "tau2", "resid")}
+    cols = {k: [r.get(k) for r in rows] for k in ("run_id", "origin", "tier", "kP", "kb", "tau2", "resid")}
     from matplotlib.colors import LinearSegmentedColormap, LogNorm
     cm = LinearSegmentedColormap.from_list("blue", ["#84b9f3", "#257de0", "#0e3d7e"])     # sequential: kappa_P
     norm = LogNorm(min(kps), max(kps)) if len(kps) > 1 else None
@@ -428,19 +482,29 @@ def campaign_figures(rows, lines, out, stamp, pdf=False):
                                      ("resid", "rms half-period residual / rms <dB_x>"))):
         s = [r for r in rows if r.get(key) is not None]
         if s:
+            from matplotlib.cm import ScalarMappable
+            nrm = norm if norm is not None else (lambda v: np.full(np.shape(v), 0.6))
             for org, (mk, _) in ORIGIN_MARK.items():
-                so = [r for r in s if r["origin"] == org]
-                if so:
-                    sc = ax[j].scatter([r["kb"] for r in so], [r[key] for r in so], c=[r["kP"] for r in so], cmap=cm,
-                                       norm=norm, marker=mk, s=22, label=org if j == 0 else None)
+                labelled = False
+                for fill in (True, False):
+                    so = [r for r in s if r["origin"] == org and _filled(r) == fill]
+                    if so:
+                        rgba = cm(nrm(np.array([r["kP"] for r in so], float)))
+                        ax[j].scatter([r["kb"] for r in so], [r[key] for r in so], marker=mk, s=22, linewidths=1.0,
+                                      facecolors=rgba if fill else "none", edgecolors=rgba,
+                                      label=org if (j == 0 and not labelled) else None)
+                        labelled = True
             if norm is not None and j == 1:
-                fig.colorbar(sc, ax=ax[j], label="kappa_P")
+                fig.colorbar(ScalarMappable(norm=norm, cmap=cm), ax=ax[j], label="kappa_P")
         ax[j].set_xscale("log")
         ax[j].set_xlabel("kappa_beta")
         ax[j].set_ylabel(lab_)
-    leg = ax[0].legend(loc="best", title="marker: origin; colour: kappa_P", title_fontsize=7)
+    leg = ax[0].legend(*_tier_legend(ax[0]), loc="best", title="marker: origin; colour: kappa_P", title_fontsize=7)
     for h in leg.legend_handles:
-        h.set_color(GREY)
+        try:
+            h.set_color(GREY)
+        except AttributeError:
+            pass
     fig.tight_layout(rect=(0, 0.04, 1, 1))
     fl.append(finish(fig, out, "C4_memory_residual_vs_kb", stamp, cols, pdf))
     return fl

@@ -129,39 +129,15 @@ def near_integer_fractions(x, tol=0.25, nmax=None):
 
 # ---------------------------------------------------------------- autocorrelation / memory times
 def acf(x):
-    """normalised autocorrelation rho(s) of the mean-subtracted series (FFT, zero-padded = linear, biased estimator;
-    the estimator of zpinch_runtools.integrated_autocorr_time)."""
-    x = np.asarray(x, float)
-    n = len(x)
-    y = x - x.mean()
-    f = np.fft.rfft(y, n=2 * n)
-    a = np.fft.irfft(f * np.conj(f))[:n]
-    return a / a[0] if a[0] > 0 else np.full(n, np.nan)
+    """normalised autocorrelation of the mean-subtracted series: stationarity.acf (single implementation, shared with
+    the subcritical rules of campaign.py)."""
+    return mods()["st"].acf(x)
 
 
 def memory_times(x, dt):
-    """
-    (tau_e, tau_int, T_star): tau_e = first time rho drops below 1/e (linear interpolation); tau_int = int_0^{T*} rho ds
-    (trapezoid), T* = first zero crossing of rho (linear interpolation). Units of dt. nan if not reached.
-    """
-    r = acf(x)
-    if not np.isfinite(r[0]):
-        return np.nan, np.nan, np.nan
-
-    def first_below(level):
-        i = np.flatnonzero(r < level)
-        if not i.size or i[0] == 0:
-            return np.nan, None
-        i = int(i[0])
-        s = (r[i - 1] - level) / (r[i - 1] - r[i])
-        return (i - 1 + s) * dt, (i, s)
-    te, _ = first_below(np.exp(-1.0))
-    tz, ix = first_below(0.0)
-    if ix is None:
-        return te, np.nan, np.nan
-    i, s = ix
-    tint = (np.trapz(r[:i], dx=dt) + 0.5 * (r[i - 1] + 0.0) * s * dt)     # trapezoid to the last positive record + piece
-    return float(te), float(tint), float(tz)
+    """(tau_e, tau_int, T_star) in units of dt: stationarity.memory_times (the A7 estimator; single implementation:
+    tau_int = integral of the ACF to its first zero T*, tau_e = first 1/e crossing; nan if not reached)."""
+    return mods()["st"].memory_times(x, dt)
 
 
 # ---------------------------------------------------------------- phase statistics

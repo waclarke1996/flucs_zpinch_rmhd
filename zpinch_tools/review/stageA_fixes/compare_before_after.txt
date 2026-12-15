@@ -1,0 +1,103 @@
+CHANGED (family: max rel change, leaves changed, runs)
+  defs_version                                            inf     66   66 runs
+  numbers.A6_blocks.value                                 1.97e-16      2    1 runs
+  numbers.A6_coeffs_B.a_se                                6.43    160   20 runs
+  numbers.A6_coeffs_B.b_se                                6.48    160   20 runs
+  numbers.A6_coeffs_B.source                              inf     66   66 runs
+  numbers.A6_coeffs_upar.a_se                             3.42    160   20 runs
+  numbers.A6_coeffs_upar.b_se                             6.18    160   20 runs
+  numbers.A6_coeffs_upar.source                           inf     66   66 runs
+  numbers.A6_se_block.n_blocks                            0.975     20   20 runs
+  numbers.A6_se_block.value                               28.6     20   20 runs
+  numbers.amp3_B.error                                    2.2e-16      1    1 runs
+NEW keys (family: runs)
+  numbers.A6_coeffs_B.few_blocks                          66 runs
+  numbers.A6_coeffs_B.n_blocks                            66 runs
+  numbers.A6_coeffs_upar.few_blocks                       66 runs
+  numbers.A6_coeffs_upar.n_blocks                         66 runs
+  numbers.A6_se_block.few_blocks                          66 runs
+  numbers.A6_se_block.source                              66 runs
+  numbers.A6_se_block.tau_int_c1                          66 runs
+  numbers.A8.failing                                      14 runs
+  numbers.A8.length                                       14 runs
+  numbers.A8.mser                                         14 runs
+  numbers.A8.quarters                                     14 runs
+  numbers.A8.quarters_stat_window                         14 runs
+  numbers.A8.rules                                        14 runs
+  numbers.A8.rules_version                                14 runs
+  numbers.A8.settled                                      14 runs
+  numbers.A8.shape                                        14 runs
+  numbers.A8.source                                       14 runs
+  numbers.A8.t_stat_min                                   14 runs
+  numbers.A8.tests                                        14 runs
+  numbers.A8.value                                        52 runs
+  numbers.A8.verdict                                      14 runs
+  numbers.A8.window                                       14 runs
+REMOVED keys
+A6 errors of B a_k, b_k (k = 1..4): after / before (median, max); block length, n_blocks, tau_int |c1|^2
+  prod4         P00B11-T2-k8       block    50.0  n_blocks  31      tau1   15.2  ratio median  1.00 max  1.00
+  prod4         P01B10-T2-k8       block    50.0  n_blocks   8 FEW  tau1   18.3  ratio median  1.00 max  1.00
+  prod4         P01B11-T2-k8       block    50.0  n_blocks  31      tau1    9.7  ratio median  1.00 max  1.00
+  prod4         P02B10-T2-k8       block    50.0  n_blocks  31      tau1   17.5  ratio median  1.00 max  1.00
+  prod4         P02B11-T2-k8       block    57.7  n_blocks  26      tau1   28.9  ratio median  1.02 max  1.17
+  prod4         P03B09-T2-k8       block    50.0  n_blocks  30      tau1   13.7  ratio median  1.00 max  1.00
+  prod4         P03B10-T2-k8       block    50.0  n_blocks  30      tau1   15.1  ratio median  1.00 max  1.00
+  prod4         P03B11-T2-k8       block    50.0  n_blocks  30      tau1    5.1  ratio median  1.00 max  1.00
+  prod4         P04B09-T2-k8       block    68.2  n_blocks  23      tau1   34.1  ratio median  1.11 max  1.20
+  prod4         P04B10-T2-k8       block    50.0  n_blocks  30      tau1    7.5  ratio median  1.00 max  1.00
+  prod4         P04B11-T2-k8       block    50.0  n_blocks  30      tau1    7.7  ratio median  1.00 max  1.00
+  prod4         P05B08-T2-k8       block    51.5  n_blocks  29      tau1   25.7  ratio median  1.04 max  1.16
+  prod4         P05B09-T2-k8       block    50.0  n_blocks  29      tau1    6.6  ratio median  1.00 max  1.00
+  prod4         P05B10-T2-k8       block    50.0  n_blocks  30      tau1    6.1  ratio median  1.00 max  1.00
+  prod4         P05B11-T2-k8       block    50.0  n_blocks  20      tau1    5.3  ratio median  1.00 max  1.00
+  prod4         P06B08-T2-k8       block    50.0  n_blocks  31      tau1   15.2  ratio median  1.00 max  1.00
+  prod4         P06B09-T2-k8       block    50.0  n_blocks  30      tau1   13.9  ratio median  1.00 max  1.00
+  prod4         P06B10-T2-k8       block    50.0  n_blocks  30      tau1   11.8  ratio median  1.00 max  1.00
+  prod4         P06B11-T2-k8       block    50.0  n_blocks  30      tau1   18.8  ratio median  1.00 max  1.00
+  prod4         P07B07-T2-k8       block    50.0  n_blocks  30      tau1   10.5  ratio median  1.00 max  1.00
+  prod4         P07B08-T2-k8       block    50.0  n_blocks  29      tau1   20.3  ratio median  1.00 max  1.00
+  prod4         P07B09-T2-k8       block    50.0  n_blocks  30      tau1    8.7  ratio median  1.00 max  1.00
+  prod4         P07B10-T2-k8       block    50.0  n_blocks  30      tau1   11.1  ratio median  1.00 max  1.00
+  prod4         P07B11-T2-k8       block    50.0  n_blocks  30      tau1    8.0  ratio median  1.00 max  1.00
+  prod4         P08B06-T1-k8       block   153.6  n_blocks   9 FEW  tau1   76.8  ratio median  1.16 max  1.73
+  prod4         P08B07-T2-k8       block    50.0  n_blocks  19      tau1    6.3  ratio median  1.00 max  1.00
+  prod4         P08B08-T2-k8       block    50.0  n_blocks  30      tau1    7.3  ratio median  1.00 max  1.00
+  prod4         P08B09-T2-k8       block    50.0  n_blocks  30      tau1   14.2  ratio median  1.00 max  1.00
+  prod4         P08B10-T2-k8       block    50.0  n_blocks  30      tau1   10.3  ratio median  1.00 max  1.00
+  prod4         P08B11-T2-k8       block    50.0  n_blocks  30      tau1    7.3  ratio median  1.00 max  1.00
+  prod4         P09B02-T1-k8       block    50.0  n_blocks  30      tau1   16.1  ratio median  1.00 max  1.00
+  prod4         P09B03-T1-k8       block    50.0  n_blocks  30      tau1    7.5  ratio median  1.00 max  1.00
+  prod4         P09B04-T1-k8       block    50.0  n_blocks  30      tau1   22.9  ratio median  1.00 max  1.00
+  prod4         P09B05-T1-k8       block    50.0  n_blocks  30      tau1   13.5  ratio median  1.00 max  1.00
+  prod4         P09B06-T2-k8       block    50.0  n_blocks  30      tau1   10.8  ratio median  1.00 max  1.00
+  prod4         P09B07-T2-k8       block    50.0  n_blocks  30      tau1    8.4  ratio median  1.00 max  1.00
+  prod4         P09B08-T2-k8       block    50.0  n_blocks   8 FEW  tau1   10.8  ratio median  1.00 max  1.00
+  prod4         P09B09-T2-k8       block    50.0  n_blocks  30      tau1    6.0  ratio median  1.00 max  1.00
+  prod4         P09B10-T2-k8       block    50.0  n_blocks  30      tau1    5.3  ratio median  1.00 max  1.00
+  prod4         P09B11-T2-k8       block    50.0  n_blocks  30      tau1    6.3  ratio median  1.00 max  1.00
+  prod4         P10B00-T1-k8       block    64.5  n_blocks  23      tau1   32.3  ratio median  0.96 max  1.24
+  prod4         P10B01-T1-k8       block    50.0  n_blocks  30      tau1    6.1  ratio median  1.00 max  1.00
+  prod4         P10B02-T1-k8       block    64.2  n_blocks  23      tau1   32.1  ratio median  0.98 max  1.14
+  prod4         P10B03-T1-k8       block    50.0  n_blocks  30      tau1   24.2  ratio median  1.00 max  1.00
+  prod4         P10B04-T1-k8       block    50.0  n_blocks  30      tau1   12.1  ratio median  1.00 max  1.00
+  prod4         P10B05-T1-k8       block    50.0  n_blocks  30      tau1    5.0  ratio median  1.00 max  1.00
+  prod4         P10B06-T2-k8       block    50.0  n_blocks   8 FEW  tau1    2.7  ratio median  1.00 max  1.00
+  prod4         P10B07-T2-k8       block    50.0  n_blocks  20      tau1    2.9  ratio median  1.00 max  1.00
+  prod4         P10B08-T2-k8       block    50.0  n_blocks   8 FEW  tau1    3.4  ratio median  1.00 max  1.00
+  prod4         P10B09-T2-k8       block    50.0  n_blocks   8 FEW  tau1    2.1  ratio median  1.00 max  1.00
+  prod4         P10B10-T2-k8       block    50.0  n_blocks  30      tau1    2.8  ratio median  1.00 max  1.00
+  prod4         P10B11-T2-k8       block    50.0  n_blocks  30      tau1    3.2  ratio median  1.00 max  1.00
+  subcrit_pilot K-P04B03-E03-T1    block    50.5  n_blocks  19      tau1   25.3  ratio median  1.01 max  1.18
+  subcrit_pilot K-P04B03-E1-T1     block   125.3  n_blocks   7 FEW  tau1   62.6  ratio median  1.13 max  1.43
+  subcrit_pilot K-P04B05-E03-T1    block   758.1  n_blocks   3 FEW  tau1  379.0  ratio median  2.43 max  4.94
+  subcrit_pilot K-P04B05-E1-T1     block  1479.3  n_blocks   2 FEW  tau1  739.7  ratio median  4.84 max  7.48
+  subcrit_pilot K-P04B05-E1-T2     block   282.2  n_blocks   5 FEW  tau1  141.1  ratio median  1.34 max  1.78
+  subcrit_pilot L04-B00-T1         block   168.5  n_blocks   7 FEW  tau1   84.2  ratio median  1.27 max  1.77
+  subcrit_pilot L04-B01-T1         block   300.9  n_blocks   3 FEW  tau1  150.4  ratio median  1.86 max  2.50
+  subcrit_pilot L04-B02-T1         block   390.7  n_blocks   3 FEW  tau1  195.4  ratio median  2.33 max  3.22
+  subcrit_pilot L04-B03-T1         block   121.5  n_blocks   9 FEW  tau1   60.7  ratio median  1.35 max  1.51
+  subcrit_pilot L04-B04-T1         block  1041.4  n_blocks   3 FEW  tau1  520.7  ratio median  2.47 max  6.26
+  subcrit_pilot L04-B05-T1         block   370.3  n_blocks   3 FEW  tau1  185.2  ratio median  1.50 max  2.77
+  subcrit_pilot L04-B06-T1         block   242.8  n_blocks   4 FEW  tau1  121.4  ratio median  0.97 max  1.47
+  subcrit_pilot L04-B07-T1         block  1002.6  n_blocks   3 FEW  tau1  501.3  ratio median  1.49 max  6.21
+  subcrit_pilot L04-B08-T1         block   108.0  n_blocks  11      tau1   54.0  ratio median  1.13 max  1.48

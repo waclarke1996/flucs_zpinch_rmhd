@@ -20,13 +20,14 @@ import numpy as np
 
 from .env import mods
 
-SEG_RE = re.compile(r"^t\d{4}$")
+SEG_RE = re.compile(r"^t\d{4,5}$")      # t0100 .. t9900, t10000 .. t99999 (reopened subcritical runs)
 FILES = ("0d", "1d", "maps", "kpar", "slices", "kyt", "kytavg", "shells", "kyenv")
 
 
 def seg_names(run):
-    """segment folder names in chain order (as campaign.seg_names)."""
-    return sorted(d for d in os.listdir(run) if SEG_RE.match(d) and os.path.isdir(os.path.join(run, d)))
+    """segment folder names in chain order (numeric: t9900 before t10000; as campaign.seg_names)."""
+    return sorted((d for d in os.listdir(run) if SEG_RE.match(d) and os.path.isdir(os.path.join(run, d))),
+                  key=lambda d: int(d[1:]))
 
 
 def read_point(run):
@@ -204,9 +205,11 @@ def read_dt(paths0d):
 SCALARS = ("Q_es_over_QMHD", "Q_em_over_QMHD", "E_kx0_frac", "E_ky0kz0_frac", "dt_min")   # the zp_scalars Stage A uses
 
 
-def read_0d(segs):
+def read_0d(segs, notes=None):
     """0d series sorted by time (stable argsort, as campaign.subcrit_series): energy E, Q_over_QMHD, E_kx0 (if
-    present), zp_scalars SCALARS, per-record dt."""
+    present), zp_scalars SCALARS, per-record dt. A zp_scalars group or dt series that cannot be aligned with the energy
+    records (other times / lengths) is omitted / NaN, with a note appended to `notes` (the inventory notes)."""
+    notes = [] if notes is None else notes
     rd = mods()["rd"]
     p0 = paths(segs, "0d")
     t, d = rd.load_diag(p0, "energy", ["E", "Q_over_QMHD", "E_kx0"])
@@ -219,8 +222,17 @@ def read_0d(segs):
         for k in SCALARS:
             if k in s and np.ndim(s[k]) == 1:
                 out["sc_" + k] = np.asarray(s[k], float)[o]
+            else:
+                notes.append(f"zp_scalars {k}: missing or not 1D: omitted")
+    else:
+        notes.append(f"zp_scalars ({len(ts_)} records) not aligned with the energy records ({len(t)}): all zp_scalars "
+                     "omitted (Q_es/Q_em, dt_min, energy fractions)")
     tdt, dt = read_dt(p0)
-    out["dt"] = dt[o] if (len(tdt) == len(t) and np.array_equal(tdt, t)) else np.full(len(t), np.nan)
+    if len(tdt) == len(t) and np.array_equal(tdt, t):
+        out["dt"] = dt[o]
+    else:
+        out["dt"] = np.full(len(t), np.nan)
+        notes.append(f"dt ({len(tdt)} records) not aligned with the energy records ({len(t)}): dt set to NaN")
     return out, p0
 
 

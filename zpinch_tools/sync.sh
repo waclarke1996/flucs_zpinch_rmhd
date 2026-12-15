@@ -1,7 +1,7 @@
 #!/bin/bash
 # zpinch_tools/sync.sh -- refresh the repo copies of the Z-pinch project's non-data files (backup / visibility).
 # COPIES (never moves): the originals in ~/flucs_work stay where they are and keep working.
-#   zpinch_docs/   <- ~/flucs_work/{DIAGNOSTICS,RUNNING_FLUCS,PROGRESS,NOTES_flucs,SPEC,PLAN}.md
+#   zpinch_docs/   <- ~/flucs_work/{DIAGNOSTICS,RUNNING_FLUCS,PROGRESS,NOTES_flucs,SPEC,PLAN,ANALYSIS}.md (the masters)
 #   zpinch_tools/  <- files from ~/flucs_work/runs/, same relative path (zpinch_tools/tools/..., stage4a/..., stage4b/...)
 # Text only: *.nc, *.png, run.log / chain.log and any file > 1 MB are refused. Run before every commit:
 #   bash ~/flucs_work/flucs/zpinch_tools/sync.sh && git -C ~/flucs_work/flucs add zpinch_docs zpinch_tools
@@ -9,7 +9,7 @@ set -u
 W=~/flucs_work
 R=$W/runs
 REPO=$W/flucs
-DOCS="DIAGNOSTICS.md RUNNING_FLUCS.md PROGRESS.md NOTES_flucs.md SPEC.md PLAN.md"
+DOCS="DIAGNOSTICS.md RUNNING_FLUCS.md PROGRESS.md NOTES_flucs.md SPEC.md PLAN.md ANALYSIS.md"
 # paths relative to runs/ (globs allowed)
 TOOLS="
 tools/*.py
@@ -25,6 +25,7 @@ monitor4b/dt_trend.py monitor4b/monitor_20261117.txt monitor4b/quiet_t1.py monit
 monitor4b/project.py monitor4b/project_20261119.txt monitor4b/project_20261119b.txt monitor4b/project_20261120.txt monitor4b/final_t2_20261119.txt monitor4b/flux/flux_table.csv
 stage4b/signtest_dt.py stage4b/signtest_dt.txt stage4b/verify/V3c_signtest_dt5e-5_rtx/input.toml stage4b/verify/V3b_signtest_dt5e-5/input.toml
 stage3e/e_analyse.py
+review/stageA_fixes/compare_before_after.py review/stageA_fixes/compare_before_after.txt
 stage4b/compare_4b.py stage4b/make_inputs.py stage4b/test_kperp_bins.py stage4b/overhead_4b.py
 stage4b/verify/verify.txt stage4b/lanetest3/run.sh
 stage4b/verify/V1_spec_T1/input.toml stage4b/verify/V2_lx8pi/input.toml stage4b/verify/V3_signtest/input.toml

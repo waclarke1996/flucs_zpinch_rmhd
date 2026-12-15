@@ -85,6 +85,20 @@ def row(J):
              coh2_lab=v(N, "A6_coherence_k2_lab"))
     for k in ("f_high", "Q_H", "Q_L", "switches"):
         r["two_state_" + k] = v(N, "two_state_" + k)
+    a8 = N.get("A8") or {}
+    T8 = a8.get("tests") or {}
+    r.update(a8_verdict=a8.get("verdict", a8.get("value")), a8_settled=a8.get("settled"),
+             a8_window0=(a8.get("window") or [None, None])[0], a8_window1=(a8.get("window") or [None, None])[1],
+             a8_failing=";".join(a8.get("failing") or []), a8_tau=(T8.get("memory") or {}).get("tau"),
+             a8_n_tau=(T8.get("memory") or {}).get("n_tau"), a8_drift_z_Q=(T8.get("drift_Q") or {}).get("z"),
+             a8_drift_rel_Q=(T8.get("drift_Q") or {}).get("rel"), a8_drift_z_dbx=(T8.get("drift_dbx") or {}).get("z"),
+             a8_drift_change_dbx=(T8.get("drift_dbx") or {}).get("change"),
+             a8_switches=(T8.get("switches") or {}).get("switches"),
+             a8_mser_Q=((a8.get("mser") or {}).get("Q") or [None])[0],
+             a8_mser_dbx=((a8.get("mser") or {}).get("dbx") or [None])[0],
+             a8_mser_lnc1sq=((a8.get("mser") or {}).get("ln_c1sq") or [None])[0],
+             a6_se_block=v(N, "A6_se_block"), a6_se_nblocks=v(N, "A6_se_block", "n_blocks"),
+             a6_few_blocks=v(N, "A6_se_block", "few_blocks"))
     r["notes"] = " | ".join(A1.get("notes") or [])
     return r
 

@@ -1,9 +1,11 @@
 """
 Stage A per run: A1 inventory / provenance, A2 time histories, A3 window statistics, A4 histograms, A5 streamer
-phase, A6 streamer-frame profiles, A7 memory times (definitions: zpinch_docs/ANALYSIS.md, defs.py, stats.py).
+phase, A6 streamer-frame profiles, A7 memory times, A8 stationarity (subcritical rules of stationarity.py)
+(definitions: zpinch_docs/ANALYSIS.md, defs.py, stats.py, runs/tools/stationarity.py).
 
 compute(run, opts)  -> D (arrays + JSON meta): the file-dependent part, cached in OUT/cache/stageA.npz, keyed by the
-                       paths, sizes and mtimes of every file read, the window option, include_running, DEFS_VERSION.
+                       paths, sizes and mtimes of every file read, the window option, include_running, DEFS_VERSION
+                       and the md5 of every code file (env.code_md5s: zp_analysis/*.py and the imported modules).
 numbers(D)          -> dict of every reported scalar (value, error, window, unit, source).
 write(run, D, N, out, opts) -> figs/, data/, numbers.json, README.txt.
 """
@@ -15,9 +17,10 @@ import numpy as np
 
 from . import defs, figs, io, stats
 from . import DEFS_VERSION
-from .env import mods, provenance_code
+from .env import code_md5s, mods, provenance_code
 
-SE_BLOCK = 50.0          # R/vA: block length of the per-y standard errors of the window-averaged profiles (A6)
+SE_BLOCK = 50.0          # R/vA: minimum block length of the A6 standard errors; used: max(SE_BLOCK, 2 tau_int(|c_1(B)|^2))
+SE_MIN_BLOCKS = 10       # fewer blocks than this: A6 errors flagged (unreliable)
 N_BLOCKS = 4             # A6 blocks of the window
 N_FINE = 1024            # y grid for terraces / zero crossings (spectral evaluation of the averaged profile)
 KMAX_A6 = 8
@@ -42,7 +45,7 @@ def compute(run, opts):
     extra_files = [os.path.join(run, f) for f in ("point.json", "assess.log", "EARLY_STOP", "FINAL")
                    if os.path.exists(os.path.join(run, f))]
     extra_files += [os.path.join(s["dir"], "SEG_OK") for s in segs if s["ok"]]
-    key = io.files_key(p0 + p1 + extra_files, dict(window=opts.get("window"), defs=DEFS_VERSION,
+    key = io.files_key(p0 + p1 + extra_files, dict(window=opts.get("window"), defs=DEFS_VERSION, code=code_md5s(),
                                                    include_running=bool(opts.get("include_running"))))
     cpath = os.path.join(opts["outdir"], "cache", "stageA.npz")
     if not opts.get("force"):
@@ -53,7 +56,7 @@ def compute(run, opts):
             return D
     inv = io.inventory(run, segs, notes)
     dims = io.read_toml_dims(segs[0]["dir"])
-    r0, _ = io.read_0d(segs)
+    r0, _ = io.read_0d(segs, notes)
     # ---- window
     if opts.get("window"):
         w0, w1 = opts["window"]
@@ -99,6 +102,12 @@ def compute(run, opts):
     if m.sum() >= 4:
         tw = t1[m]
         Lw = L[m]
+        # block length of the A6 errors: max(SE_BLOCK, 2 tau_int(|c_1(B)|^2) over the window) (A7 estimator); tau_int
+        # undefined (no ACF zero in the window): a quarter of the window (4 blocks, flagged)
+        tau1 = mods()["st"].memory_times(np.abs(D["c_B"][m, 0]) ** 2, float(np.median(np.diff(tw))))[1] \
+            if m.sum() > 20 else np.nan
+        se_block = max(SE_BLOCK, 2.0 * tau1) if np.isfinite(tau1) else max(SE_BLOCK, (w1 - w0) / 4.0)
+        D["se_block"], D["se_tau1"] = np.array(se_block), np.array(tau1)
         La = defs.shift_coeffs(Lw, ky, defs.align_shift(phi1[m]))
         al = np.concatenate([La, defs.coeff_B(La, ky)[:, None, :]], axis=1)      # (nt, 5, nky): Phi Psi dBpar upar B
         lab = np.concatenate([Lw, defs.coeff_B(Lw, ky)[:, None, :]], axis=1)
@@ -107,10 +116,10 @@ def compute(run, opts):
         for tag, X in (("al", al), ("lab", lab)):
             D[f"avg_{tag}"] = X.mean(axis=0)
             prof = np.stack([defs.profile(X[:, i], ky, ny, dims["Ly"])[1] for i in range(5)], axis=1)   # (nt, 5, ny)
-            _, se, nb = stats.block_mean_se(tw, prof, SE_BLOCK)
+            _, se, nb = stats.block_mean_se(tw, prof, se_block)
             D[f"se_{tag}"] = se
-            _, sr, _ = stats.block_mean_se(tw, X.real, SE_BLOCK)
-            _, si, _ = stats.block_mean_se(tw, X.imag, SE_BLOCK)
+            _, sr, _ = stats.block_mean_se(tw, X.real, se_block)
+            _, si, _ = stats.block_mean_se(tw, X.imag, se_block)
             D[f"sec_{tag}"] = sr + 1j * si
             D["se_nblocks"] = np.array(nb)
         blk, coh, bt = [], [], []
@@ -231,11 +240,11 @@ def numbers(D):
     t_end = float(t1[-1])
     _num(N, "dbx_end", D["dbx_max"][-1], None, "", "max_y dBx at the last 1d record (campaign.outcome)", None, t=t_end)
     wl = t1 >= max(min(camp.T_REF, t_end), t_end - camp.DECAYING_WIN) - 1e-9
-    ws = t1 >= w0 - 1e-9
+    ws = (t1 >= w0 - 1e-9) & (t1 <= w1 + 1e-9)          # the statistics window [w0, w1] (= outcome window for subcrit)
     for tag, mm in (("stat", ws), ("last", wl)):
         sl, sg = camp.log_trend(t1[mm], D["dbx1sq"][mm])
         _num(N, f"streamer_trend_{tag}_slope", sl, sg, "1/(R/vA)",
-             "campaign.log_trend of |dBx_ky1|^2 (outcome.streamer_trend)", [float(t1[mm][0]), t_end],
+             "campaign.log_trend of |dBx_ky1|^2 (outcome.streamer_trend)", [float(t1[mm][0]), float(t1[mm][-1])],
              mean=_f(float(D["dbx1sq"][mm].mean())))
     sl, sg = camp.log_trend(t1[wl], D["E_turb"][wl])
     _num(N, "trend500_slope", sl, sg, "1/(R/vA)", "campaign.log_trend of E_turb (outcome.trend500)",
@@ -319,7 +328,9 @@ def numbers(D):
             N[f"A6_coeffs_{tag}"] = dict(a=_f(list(a)), b=_f(list(b)), a_se=_f(list(np.abs(ea))), b_se=_f(list(np.abs(eb))),
                                          k=list(range(1, KMAX_A6 + 1)), window=list(W),
                                          source="streamer-frame average; <.>(y) = sum a_k cos ky + b_k sin ky; se from "
-                                                f"{SE_BLOCK:g}-R/vA blocks")
+                                                f"{float(D['se_block']):.0f}-R/vA blocks (max({SE_BLOCK:g}, 2 tau_int "
+                                                "|c_1(B)|^2))", n_blocks=_f(D["se_nblocks"]),
+                                         few_blocks=bool(int(D["se_nblocks"]) < SE_MIN_BLOCKS))
         R, rr = defs.half_period_residual(pf)
         P["resid"] = R
         _num(N, "A6_residual_rms_ratio", rr, None, "", "rms(<B>(y) + <B>(y + Ly/2)) / rms(<B>), streamer frame", W)
@@ -346,7 +357,11 @@ def numbers(D):
         N["A6_blocks"] = dict(value=blocks, source=f"{N_BLOCKS} equal blocks of the window; amp = sqrt(a_k^2+b_k^2), k=1..8")
         _num(N, "A6_coherence_k2_streamer", D["coh_window"][0], None, "", "|<c2 e^{-2i phi1}>|^2/<|c2|^2>, whole window", W)
         _num(N, "A6_coherence_k2_lab", D["coh_window"][1], None, "", "|<c2>|^2/<|c2|^2>, whole window", W)
-        N["A6_se_block"] = dict(value=SE_BLOCK, n_blocks=_f(D["se_nblocks"]), unit="R/vA")
+        N["A6_se_block"] = dict(value=_f(float(D["se_block"])), n_blocks=_f(D["se_nblocks"]), unit="R/vA",
+                                tau_int_c1=_f(float(D["se_tau1"])), few_blocks=bool(int(D["se_nblocks"]) < SE_MIN_BLOCKS),
+                                source=f"max({SE_BLOCK:g}, 2 tau_int(|c_1(B)|^2) over the window; A7 estimator); "
+                                       "a quarter of the window if tau_int is undefined; flag few_blocks: < "
+                                       f"{SE_MIN_BLOCKS} blocks")
     # ---------------- A7 memory times
     if mw.sum() > 20:
         dtr = float(np.median(np.diff(tw)))
@@ -358,7 +373,29 @@ def numbers(D):
             _num(N, f"A7_tau_e_k{k}", te, None, "R/vA", f"1/e time of the ACF of |c_{k}(B)|^2", W)
             _num(N, f"A7_tau_int_k{k}", ti, None, "R/vA", f"int_0^T* rho, T* = first zero ({_f(tz)})", W,
                  T_star=_f(tz), short_window=bool(np.isfinite(ti) and (w1 - w0) < 20 * ti))
+    # ---------------- A8 stationarity (subcritical rules, stationarity.assess_subcrit; prod4: its own assess rules)
+    a8(D, N, P)
     return N, P
+
+
+def a8(D, N, P):
+    """A8: stationarity.assess_subcrit on the run's whole data (the window the subcritical rules would choose and the
+    settled / not-settled verdict with its tests), plus the quarter means of Q and max_y dBx over the Stage A
+    statistics window. prod4: not applicable (their own assess rules)."""
+    meta = D["meta"]
+    if meta["kind"] != "subcrit":
+        N["A8"] = dict(value="n/a (prod4: assess rules)")
+        return
+    st = mods()["st"]
+    sr = dict(t0d=D["t0"], q=D["Q"], t=D["t1"], dbx=D["dbx_max"], dbx1sq=D["dbx1sq"], c3abs=np.abs(D["c_B"][:, 2]))
+    tsm = float((meta["cfg"].get("subcrit") or {}).get("t_stat_min", 0.0))
+    r = st.assess_subcrit(sr, tsm)
+    w0, w1 = meta["window"]
+    N["A8"] = dict(st.jsonable(r), verdict=st.why(r), t_stat_min=tsm,
+                   quarters_stat_window=st.jsonable(dict(window=[w0, w1], Q=st.quarter_means(sr["t0d"], sr["q"], w0, w1),
+                                                         dbx=st.quarter_means(sr["t"], sr["dbx"], w0, w1))),
+                   source="stationarity.assess_subcrit (runs/tools/stationarity.py) on all the run's records")
+    P["a8_window"] = r["window"]
 
 
 # =============================================================================================== outputs
@@ -376,6 +413,9 @@ def write(run, D, N, P, opts):
         os.makedirs(os.path.join(out, d), exist_ok=True)
     st = stamp(meta, opts)
     meta["A1_decay_checks"] = a1(meta)["decay_checks"]
+    a8n = N.get("A8") or {}
+    meta.update(a8_verdict=a8n.get("verdict", a8n.get("value")), a8_window=a8n.get("window"),
+                a8_rules=a8n.get("rules_version"))
     fl = figs.run_figures(D, N, P, meta, os.path.join(out, "figs"), st, opts.get("pdf", False))
     # data/: tables not in a figure CSV
     if "A6_terraces" in N:
@@ -446,7 +486,9 @@ def readme(meta, opts, figlist):
          f"window: [{meta['window'][0]:g}, {meta['window'][1]:g}]  ({meta['window_source']})"
          + (f"  t_sat {meta['t_sat']:.2f}" if meta.get('t_sat') is not None and np.isfinite(meta['t_sat']) else ""),
          f"cache: {meta.get('cache')}",
-         "imported code: " + "; ".join(f"{k} {pc[k + '_file']} md5 {pc[k + '_md5']}" for k in ("campaign", "fa", "ts", "zr")),
+         f"A8 stationarity (subcritical rules {meta.get('a8_rules', 'n/a')}): {meta.get('a8_verdict', 'n/a')}"
+         + (f"  window [{meta['a8_window'][0]:g}, {meta['a8_window'][1]:g}]" if meta.get("a8_window") else ""),
+         "imported code: " + "; ".join(f"{k} {pc[k + '_file']} md5 {pc[k + '_md5']}" for k in ("campaign", "fa", "ts", "zr", "st")),
          f"campaign.py repo copy md5 {pc['campaign_repo_md5']} ({'same' if pc['campaign_repo_md5'] == pc['campaign_md5'] else 'DIFFERS'})",
          f"readers {pc['readers_file']} md5 {pc['readers_md5']}",
          "notes:"] + [f"  {n}" for n in meta["notes"] or ["(none)"]] + ["figures:"] + [f"  {f}" for f in figlist] + \
