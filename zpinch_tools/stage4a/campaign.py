@@ -17,6 +17,12 @@ Subcritical campaign (zpinch_docs/RUNNING_FLUCS.md "Subcritical tooling"; prod4 
     python campaign.py line-advance ROOT LINE                   (lane worker, after a line member's FINAL)
     python campaign.py e-ref RUN                                -> time-averaged E, E_turb over the statistics window
     python campaign.py workers ROOT --workers h200:2,rtx:1 [--camp CAMPAIGN_PY]  -> worker folders + queue commands
+    python campaign.py reopen RUN --t-end T [--dry-run] [--force] [--queue-rank NN]  -> reopen a FINAL subcritical run under the current
+                                     rules (history in point.json, segments up to T, todo entry); idempotent
+Subcritical rules "stationarity-1" (Will 2026-12-14; new subcritical runs and reopened ones; point.json subcrit.rules):
+    t_init 1e4; window, verdict and extensions from runs/tools/stationarity.assess_subcrit (MSER window start, length
+    >= 3000 and >= 20 tau_int, halves drift of Q and max_y dBx, switch count): settled -> FINAL "saturated"; else
+    +2000 per extension up to the cap 3e4 -> FINAL "not settled (cap)" with the failing tests. Decay rules unchanged.
 
 Chains: segments of SEG = 100 R/vA (multiple of every save_time), white noise 1e-5 seed 257 (1e-3 is NOT linear on
 these grids: |X_k| = amplitude on every mode gives E(0) = 0.6 at 1e-5 on T2, i.e. 6e3 at 1e-3, above saturation).
@@ -148,6 +154,19 @@ E_REF = dict(value=238.4293, error=68.475, run="runs/prod4/P04B09-T2-k8", kP=0.8
                         "t_s = t_sat + 50 rounded up to 10 (assess rule); error = zpinch_runtools.mean_and_error on the "
                         "0.1 grid; e_turb = the same average of E_turb = E - E_line; computed by `campaign.py e-ref "
                         "RUN` (2026-12-06)")
+# Subcritical statistics rules "stationarity-1" (Will 2026-12-14; tasks/stageA_fixes_and_subcrit_rules_task.md section 0):
+#   new subcritical runs (make --mode subcrit) and reopened ones carry point.json subcrit = {rules, t_init, ext, cap,
+#   params (stationarity.RULES at make / reopen time), t_stat_min}; assess then takes the window, the verdict and the
+#   extensions from stationarity.assess_subcrit. Runs without subcrit.rules keep the rules of 2026-12-04..08 (SUBCRIT
+#   above). Test override (tiny grids only): CAMPAIGN_TEST_STAT="T_INIT,EXT,CAP,MIN_WINDOW,BLOCK[,N_TAU]".
+SUBCRIT_RULES = "stationarity-1 (2026-12-14)"        # == stationarity.RULES_VERSION (checked in subcrit_rules())
+SUBCRIT_STAT = dict(t_init=1.0e4, ext=2000.0, cap=3.0e4)
+if os.environ.get("CAMPAIGN_TEST_STAT"):
+    _w = [float(x) for x in os.environ["CAMPAIGN_TEST_STAT"].split(",")]
+    SUBCRIT_STAT = dict(t_init=_w[0], ext=_w[1], cap=_w[2])
+    _STAT_TEST = dict(min_window=_w[3], block=_w[4], **(dict(n_tau=_w[5]) if len(_w) > 5 else {}))
+else:
+    _STAT_TEST = {}
 STREAMER_TOL = 0.25                                  # outcome: fraction of time with |max_y dBx - n| < STREAMER_TOL
 BISECT_DEPTH = 2                                     # bisection levels in log kappa_beta at a line's edge
 DONOR_STATE = "donor_state.nc"                       # copy of the donor's final validated state in the run folder
@@ -290,7 +309,10 @@ write_steps = 500
 
 
 def seg_names(run):
-    return sorted(d for d in os.listdir(run) if len(d) == 5 and d[0] == "t" and d[1:].isdigit())
+    """segment folders tNNNN (and tNNNNN from t = 10000: reopened subcritical runs) in numeric order (for 4-digit names
+    the same order as before)."""
+    return sorted((d for d in os.listdir(run) if len(d) in (5, 6) and d[0] == "t" and d[1:].isdigit()),
+                  key=lambda d: int(d[1:]))
 
 
 def add_segments(run, cfg, t_end):
@@ -341,13 +363,13 @@ def make(a):
         cfg["ic"] = make_ic(a, ic_type)
     if mode == "subcrit":
         tsm = a.t_stat_min if getattr(a, "t_stat_min", None) is not None else T_STAT_MIN.get(ic_type or "kick")
-        cfg.update(mode="subcrit", decay_check=True, subcrit=dict(SUBCRIT, t_stat_min=float(tsm)), e_ref=dict(E_REF))
+        cfg.update(mode="subcrit", decay_check=True, subcrit=subcrit_rules(tsm), e_ref=dict(E_REF))
         if cfg.get("ic", {}).get("kick"):
             cfg["ic"]["kick"]["energy_over_e_ref"] = cfg["ic"]["kick"]["energy"] / E_REF["value"]
     if getattr(a, "line", None):
         cfg["line"] = a.line
     if a.t_end == "auto":
-        t_end = SUBCRIT["t_init"] if mode == "subcrit" else t_initial(gd, a.seg)
+        t_end = cfg["subcrit"]["t_init"] if mode == "subcrit" else t_initial(gd, a.seg)
     else:
         t_end = float(a.t_end)
     cfg["t_init"] = t_end
@@ -365,6 +387,26 @@ def make(a):
           + (f"; ic {cfg['ic']['type']}" if "ic" in cfg else "") + (f"; mode {mode}" if mode != "prod" else ""))
     if getattr(a, "enqueue", False):
         enqueue(os.path.dirname(run), rid, tier, getattr(a, "rank", 10))
+
+
+def _stationarity():
+    """runs/tools/stationarity.py (single source of the subcritical rules; also used by zp_analysis A8)."""
+    _imports()
+    import stationarity
+    if stationarity.RULES_VERSION != SUBCRIT_RULES:
+        raise SystemExit(f"stationarity.py rules {stationarity.RULES_VERSION!r} != campaign.py {SUBCRIT_RULES!r}")
+    return stationarity
+
+
+def subcrit_rules(t_stat_min):
+    """point.json "subcrit" entry of the current rules: {rules, t_init, ext, cap, t_stat_min, params}, params =
+    stationarity.RULES (+ CAMPAIGN_TEST_STAT overrides) frozen into the run, so a later change of the module defaults
+    never changes a run's rules silently."""
+    st = _stationarity()
+    params = dict(st.RULES, **_STAT_TEST)
+    params.update(t_init=SUBCRIT_STAT["t_init"], ext=SUBCRIT_STAT["ext"], cap=SUBCRIT_STAT["cap"])
+    return dict(rules=SUBCRIT_RULES, t_init=SUBCRIT_STAT["t_init"], ext=SUBCRIT_STAT["ext"], cap=SUBCRIT_STAT["cap"],
+                t_stat_min=float(t_stat_min), params=params)
 
 
 def write_point(run, cfg):
@@ -493,8 +535,10 @@ def subcrit_series(run, cfg):
     dbx = np.asarray(mp["dBx_y"])[o].max(axis=1)
     i1 = int(np.argmin(np.abs(ky - 1.0)))
     dbx1sq = np.abs(ky[i1] * L[:, 1, i1]) ** 2          # |dBx_{ky=1}|^2, line_y coefficient (dBx = -i ky Psi)
+    i3 = int(np.argmin(np.abs(ky - 3.0)))
+    c3abs = np.abs(ky[i3] * L[:, 1, i3]) if abs(ky[i3] - 3.0) < 1e-9 else None    # |c_3(B)| (shape trend, no rule)
     return dict(t=t1, E=e_at, E_line=e_line, E_turb=e_turb, dbx=dbx, dbx1sq=dbx1sq, e_turb0=float(e_turb[0]),
-                e_turb_ref=e_turb_ref(t1, e_turb), t0d=t0, q=q)
+                e_turb_ref=e_turb_ref(t1, e_turb), t0d=t0, q=q, c3abs=c3abs)
 
 
 def e_turb_ref(t, e):
@@ -729,7 +773,7 @@ def assess(a):
     segs = seg_names(run)
     done = [x for x in segs if os.path.exists(os.path.join(run, x, "SEG_OK"))]
     sub = cfg.get("subcrit")              # subcritical mode: its own constants (prod4: the module constants)
-    T_STAT, T_STAT_MAX, EXT = (sub["t_stat"], sub["t_stat_max"], sub["ext"]) if sub else \
+    T_STAT, T_STAT_MAX, EXT = (sub["t_stat"], sub["t_stat_max"], sub["ext"]) if sub and not sub.get("rules") else \
         (globals()["T_STAT"], globals()["T_STAT_MAX"], globals()["EXT"])
     has_ic = "ic" in cfg
     if os.path.exists(os.path.join(run, "EARLY_STOP")):
@@ -761,6 +805,8 @@ def assess(a):
                 os.replace(os.path.join(run, "EARLY_STOP.tmp"), os.path.join(run, "EARLY_STOP"))
             return _verdict(a, run, cfg, "FINAL", None, f"{cfg['run_id']}: {reason} -> FINAL (outcome {what})",
                             outcome(run, cfg, what) if has_ic and getattr(a, "apply", False) else None)
+        if sub.get("rules"):               # rules "stationarity-1" (2026-12-14): window, verdict and extensions
+            return _assess_stationarity(a, run, cfg, sub, done, has_ic)
     t_cap_unsat = t_min + T_STAT_MAX if sub else T_STAT_MAX
     if not np.isfinite(t_sat):
         if t_end >= t_cap_unsat - 1e-6:
@@ -804,6 +850,48 @@ def assess(a):
                     + (f" (outcome {oc['verdict']})" if oc else ""), oc)
 
 
+def stationarity_summary(res):
+    """the outcome.stationarity entry: assess_subcrit's result (JSON-safe) + the one-line verdict."""
+    st = _stationarity()
+    return dict(st.jsonable(res), why=st.why(res))
+
+
+def _assess_stationarity(a, run, cfg, sub, done, has_ic):
+    """
+    subcritical rules "stationarity-1" (after the decay check, which is unchanged): t_end < t_init -> EXTEND to t_init;
+    stationarity.assess_subcrit settled -> FINAL "saturated" (statistics window = its window); not settled -> EXTEND
+    by ext (from the last segment's nominal end, in whole segments) up to cap; at the cap -> FINAL "not settled (cap)"
+    with the failing tests (outcome.open_reasons). The outcome carries the whole assessment (outcome.stationarity).
+    """
+    st = _stationarity()
+    sr = subcrit_series(run, cfg)
+    t_end = float(min(sr["t0d"][-1], sr["t"][-1]))
+    t_nom = float(int(done[-1][1:]))                       # nominal end of the last segment (its name)
+    seg = cfg["seg"]
+    rid = cfg["run_id"]
+    if t_end < sub["t_init"] - 1.0:
+        new_end = float(np.ceil(sub["t_init"] / seg - 1e-9) * seg)
+        return _verdict(a, run, cfg, "EXTEND", new_end, f"{rid}: t_end {t_end:.0f} < t_init {sub['t_init']:g} "
+                        f"(rules {sub['rules']}); EXTEND to {new_end:g}")
+    res = st.assess_subcrit(sr, sub["t_stat_min"], sub.get("params"))
+    w0, w1 = res["window"]
+    T = res["tests"]
+    info = (f"window [{w0:.0f}, {w1:.0f}] ({w1 - w0:.0f}; MSER Q {res['mser']['Q'][0]:.0f} dBx {res['mser']['dbx'][0]:.0f} "
+            f"ln|c1|^2 {res['mser']['ln_c1sq'][0]:.0f}), tau_int {T['memory']['tau']:.0f} (x{T['memory']['n_tau']:.1f}), "
+            f"drift z Q {T['drift_Q']['z']:.1f} dBx {T['drift_dbx']['z']:.1f}, switches {T['switches']['switches']}: "
+            f"{st.why(res)}")
+    if res["settled"]:
+        oc = outcome(run, cfg, "saturated", w0, dict(stationarity=stationarity_summary(res))) if has_ic else None
+        return _verdict(a, run, cfg, "FINAL", None, f"{rid}: {info}; FINAL (outcome saturated)", oc)
+    if t_end < sub["cap"] - 1.0:
+        new_end = float(np.ceil(min(t_nom + sub["ext"], sub["cap"]) / seg - 1e-9) * seg)
+        return _verdict(a, run, cfg, "EXTEND", new_end, f"{rid}: {info}; EXTEND to {new_end:g}")
+    oc = outcome(run, cfg, "not settled (cap)", w0, dict(stationarity=stationarity_summary(res),
+                                                         open_reasons=res["failing"])) if has_ic else None
+    return _verdict(a, run, cfg, "FINAL", None, f"{rid}: {info}; FINAL (cap {sub['cap']:g} reached; outcome not "
+                    f"settled (cap))", oc)
+
+
 def _verdict(a, run, cfg, what, new_end, msg, oc=None):
     """print the verdict; with --apply (used by chain_run.sh on the node): EXTEND -> add the segments up to new_end
     and exit 10; FINAL -> write RUN/FINAL and exit 0. Every verdict is appended to RUN/assess.log."""
@@ -828,6 +916,146 @@ def _verdict(a, run, cfg, what, new_end, msg, oc=None):
     with open(os.path.join(run, "FINAL.tmp"), "w") as fh:
         fh.write(msg + "\n")
     os.replace(os.path.join(run, "FINAL.tmp"), os.path.join(run, "FINAL"))
+
+
+def _queue_entries(root, rid):
+    """{state: [entry names]} of RUN's entries in ROOT/queue (todo/T*, claimed, done, failed)."""
+    q = os.path.join(root, "queue")
+    out = {}
+    for d in ("todo/T1", "todo/T2", "todo/T3", "claimed", "done", "failed"):
+        p = os.path.join(q, d)
+        if os.path.isdir(p):
+            es = [e for e in os.listdir(p) if not e.endswith(".owner") and "_" in e and e.split("_", 1)[1] == rid]
+            if es:
+                out[d] = sorted(es)
+    return out
+
+
+def reopen(a):
+    """
+    campaign.py reopen RUN --t-end T [--dry-run] [--force]: a FINAL subcritical run continues under the current rules
+    (SUBCRIT_RULES): the current outcome, FINAL text, EARLY_STOP text and subcrit entry go into point.json "history"
+    (with the date and both rules versions), FINAL (and with --force EARLY_STOP) are removed, segments are added up to
+    T from the final validated state (the last segment's state.nc; run.sh refreshed), point.json gets the current
+    subcrit rules, its queue entry in done/ (or failed/) is moved to queue/history/ and a todo entry is written (same
+    rank). Refused: not subcritical; running (claimed); not FINAL and not already reopened; unfinished segments; no
+    validated state; EARLY_STOP "decayed" / "decaying" / runaway unless --force. Idempotent: a run already reopened to
+    >= T under the current rules (no FINAL since) is only completed (missing segments / todo entry), never changed again.
+    A reopened line member does not advance its line (line_advance; its successors exist).
+    """
+    import datetime
+    run = os.path.abspath(a.run)
+    root = os.path.dirname(run)
+    cfg = json.load(open(os.path.join(run, "point.json")))
+    rid = cfg["run_id"]
+    if cfg.get("mode") != "subcrit":
+        raise SystemExit(f"{rid}: reopen is for subcritical runs only (point.json mode {cfg.get('mode')!r})")
+    if a.t_end in (None, "auto"):
+        raise SystemExit("reopen needs --t-end T")
+    T = float(a.t_end)
+    dry = bool(getattr(a, "dry_run", False))
+    tag = "DRY RUN: " if dry else ""
+    q = _queue_entries(root, rid)
+    if "claimed" in q:
+        raise SystemExit(f"{rid}: claimed by a worker ({q['claimed']}): running, not reopened")
+    segs = seg_names(run)
+    done = [x for x in segs if os.path.exists(os.path.join(run, x, "SEG_OK"))]
+    final = os.path.exists(os.path.join(run, "FINAL"))
+    es_path = os.path.join(run, "EARLY_STOP")
+    es = open(es_path).read().strip() if os.path.exists(es_path) else None
+    hist = cfg.get("history") or []
+    last = hist[-1] if hist and hist[-1].get("action") == "reopen" else None
+    already = (last is not None and not final and last.get("rules_to") == SUBCRIT_RULES and
+               last.get("t_end_target", 0) >= T - 1e-9)
+    todo = any(k.startswith("todo") for k in q)
+    if final and last is not None and last.get("rules_to") == SUBCRIT_RULES and \
+            last.get("t_end_target", 0) >= T - 1e-9:
+        print(f"{tag}{rid}: reopened to {last['t_end_target']:g} under {SUBCRIT_RULES} on {last['date']} and FINAL "
+              "since: nothing to do (a larger --t-end reopens it again)")
+        return
+    if already:
+        missing = [x for x in add_segments_plan(run, cfg, T)]
+        acts = ([f"add segments {missing[0]}..{missing[-1]}"] if missing else []) + ([] if todo else ["enqueue"])
+        print(f"{tag}{rid}: already reopened to {last['t_end_target']:g} under {SUBCRIT_RULES} on {last['date']}"
+              + (f"; completing: {', '.join(acts)}" if acts else ": nothing to do"))
+        if dry or not acts:
+            return
+        if missing:
+            add_segments(run, cfg, T)
+        if not todo:
+            enqueue(root, rid, cfg["tier"], last.get("rank", 10))
+        return
+    if not final:
+        raise SystemExit(f"{rid}: no FINAL (running or unfinished): not reopened (extend / resubmit instead)")
+    if es is not None and not getattr(a, "force", False):
+        kind = "decay" if (" decayed " in f" {es} " or " decaying " in f" {es} ") else "runaway / other"
+        raise SystemExit(f"{rid}: EARLY_STOP ({es}; {kind}): not reopened (use --force to reopen anyway)")
+    if not done:
+        raise SystemExit(f"{rid}: no validated segment: not reopened")
+    tail = segs[segs.index(done[-1]) + 1:]          # after the last validated segment: only never-started ones allowed
+    bad = [x for x in segs[:segs.index(done[-1])] if x not in done] + \
+          [x for x in tail if set(os.listdir(os.path.join(run, x))) - {"input.toml"}]
+    if bad:
+        raise SystemExit(f"{rid}: segment(s) {bad} not validated but started (or before a validated one): not reopened")
+    state, t_state = final_state(run)
+    t_nom = float(int(done[-1][1:]))
+    new = add_segments_plan(run, cfg, T)
+    qold = [(d, e) for d in ("done", "failed") for e in q.get(d, [])]
+    rank = int(qold[0][1].split("_", 1)[0]) if qold else (0 if cfg.get("line") else 10)
+    if getattr(a, "queue_rank", None) is not None:      # claim order of the todo entry (e.g. longest run first)
+        rank = int(a.queue_rank)
+    now = datetime.datetime.now().isoformat(timespec="seconds")
+    entry = dict(action="reopen", date=now, rules_from=(cfg.get("subcrit") or {}).get("rules", "subcrit-tools 2026-12-08 "
+                 "(t_stat 1000, t_stat_max 4000, ext 500, half-median t_sat)"), rules_to=SUBCRIT_RULES,
+                 t_end_before=t_nom, t_state=t_state, t_end_target=T, rank=rank, subcrit_before=cfg.get("subcrit"),
+                 outcome=cfg.get("outcome"), final=open(os.path.join(run, "FINAL")).read().strip(), early_stop=es,
+                 queue_archived=[f"{d}/{e}" for d, e in qold], forced=bool(es is not None))
+    sub = subcrit_rules((cfg.get("subcrit") or {}).get("t_stat_min", T_STAT_MIN.get((cfg.get("ic") or {}).get("type"),
+                                                                                       300.0)))
+    print(f"{tag}{rid}: reopen from {done[-1]} (state t = {t_state:.4f}) to t_end {T:g} under {SUBCRIT_RULES}: "
+          + (f"add {len(new)} segments {new[0]}..{new[-1]}" if new else "no segment added (T <= current end: the "
+             "chain's assess decides at once)")
+          + f"; outcome '{(cfg.get('outcome') or {}).get('verdict')}' and FINAL -> point.json history"
+          + (f"; EARLY_STOP ({es}) removed (--force)" if es else "")
+          + (f"; queue {', '.join(entry['queue_archived'])} -> queue/history/" if qold else "")
+          + f"; enqueue todo/{cfg['tier']}/{rank:02d}_{rid}")
+    try:                                    # information only: the current data under the new rules
+        res = _stationarity().assess_subcrit(subcrit_series(run, cfg), sub["t_stat_min"], sub.get("params"))
+        print(f"   current data ({done[-1]}) under the new rules: {stationarity_summary(res)['why']}")
+    except Exception as e:                  # noqa: BLE001
+        print(f"   (current-data assessment failed: {e})")
+    if dry:
+        return
+    cfg2 = {k: v for k, v in cfg.items() if k != "outcome"}
+    cfg2["history"] = hist + [entry]
+    cfg2["subcrit"] = sub
+    cfg2["auto_extend"] = True
+    write_point(run, cfg2)                  # 1. point.json (history first: a crash after this is completed by a rerun)
+    add_segments(run, cfg2, T)              # 2. segments + run.sh (the current chain_run.sh)
+    for f in ("FINAL",) + (("EARLY_STOP",) if es is not None else ()):
+        os.replace(os.path.join(run, f), os.path.join(run, f"{f}.reopened-{now.replace(':', '')}"))   # 3. kept, renamed
+    hq = os.path.join(root, "queue", "history")
+    os.makedirs(hq, exist_ok=True)
+    for d, e in qold:                       # 4. queue: done/failed entry archived, todo entry
+        for x in (e, e + ".owner"):
+            src = os.path.join(root, "queue", d, x)
+            if os.path.exists(src):
+                os.replace(src, os.path.join(hq, f"{x}.{now.replace(':', '')}"))
+    enqueue(root, rid, cfg["tier"], rank)
+    with open(os.path.join(run, "assess.log"), "a") as fh:
+        fh.write(f"{now} reopen to t_end {T:g} under {SUBCRIT_RULES} (from {done[-1]}; previous outcome "
+                 f"{(cfg.get('outcome') or {}).get('verdict')})\n")
+
+
+def add_segments_plan(run, cfg, t_end):
+    """names of the segments add_segments(run, cfg, t_end) would create (nothing is written)."""
+    segs = seg_names(run)
+    t = int(segs[-1][1:]) if segs else 0
+    out = []
+    while t + 1e-9 < t_end:
+        t += cfg["seg"]
+        out.append(f"t{int(round(t)):04d}")
+    return out
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -870,10 +1098,18 @@ def _write_line(root, L):
     os.replace(p + ".tmp", p)
 
 
+class LinePointExists(Exception):
+    """line-advance would create a point that already exists (folder, line history or queue entry)."""
+
+
 def _line_make_point(root, L, kb, donor_run, role):
-    """make + enqueue (rank 0) one line member; returns its run_id."""
+    """make + enqueue (rank 0) one line member; returns its run_id. Never makes a point that already exists: its
+    folder, an entry in the line's history / points or a queue entry -> LinePointExists (nothing is written)."""
     o = L["make"]
     rid = f"{L['line']}-B{kb_label(kb)}-{o['tier']}"
+    if os.path.exists(os.path.join(root, rid)) or any(h.get("run_id") == rid for h in L["history"]) or \
+            any(p.get("run_id") == rid for p in L["points"]) or _queue_entries(root, rid):
+        raise LinePointExists(rid)
     ns = argparse.Namespace(run=os.path.join(root, rid), point=None, kP=L["kP"], kb=kb, tier=o["tier"], run_id=rid,
                             grid=o["grid"], nu_perp=o["nu_perp"], nu_z=o["nu_z"], seg=o["seg"], cadence=o["cadence"],
                             t_end=o["t_end"], auto_extend=True, ic="continuation", donor=donor_run, scale=None,
@@ -943,14 +1179,22 @@ def line_advance(a):
         if not os.path.exists(os.path.join(run, "FINAL")):
             print(f"line {a.line}: current member {rid} not FINAL: nothing to do")
             return
-        oc = json.load(open(os.path.join(run, "point.json"))).get("outcome")
+        pj = json.load(open(os.path.join(run, "point.json")))
+        if any(x.get("action") == "reopen" for x in pj.get("history") or []):
+            print(f"line {a.line}: current member {rid} was reopened (point.json history): a reopened member never "
+                  "advances its line; nothing done (Will decides)")
+            return
+        oc = pj.get("outcome")
         v = oc["verdict"] if oc else "missing outcome"
         h = next(x for x in L["history"] if x["run_id"] == rid)
+        if h.get("verdict") is not None:
+            print(f"line {a.line}: {rid} already processed (verdict {h['verdict']}): nothing to do")
+            return
         h["verdict"] = v
         kb = h["kb"]
-        sat = v == "saturated" or (v == "not saturated (cap)" and _cap_may_advance(oc))
+        sat = v == "saturated" or (v in ("not saturated (cap)", "not settled (cap)") and _cap_may_advance(oc))
         dec = v in ("decayed", "decaying")
-        if v == "not saturated (cap)":
+        if v in ("not saturated (cap)", "not settled (cap)"):
             h["cap_may_advance"] = bool(sat)
         if L["phase"] == "scan":
             p = next(x for x in L["points"] if x["run_id"] == rid)
@@ -962,9 +1206,12 @@ def line_advance(a):
                     L["status"] = "done"
                     L["bisect"]["edge"] = "no decayed point in the list"
                 else:
-                    nid = _line_make_point(root, L, nxt["kb"], run, "scan")
-                    nxt.update(run_id=nid, status="queued")
-                    L["current"] = nid
+                    try:
+                        nid = _line_make_point(root, L, nxt["kb"], run, "scan")
+                        nxt.update(run_id=nid, status="queued")
+                        L["current"] = nid
+                    except LinePointExists as e:
+                        L["status"] = f"paused: next point {e} already exists (needs Will)"
             elif dec:
                 for x in L["points"]:
                     if x["status"] == "pending":
@@ -992,8 +1239,11 @@ def line_advance(a):
                             f"[{b['bracket_runs'][1]} decayed/decaying, {b['bracket_runs'][0]} saturated]"
             else:
                 kb_mid = float(np.sqrt(b["bracket"][0] * b["bracket"][1]))
-                nid = _line_make_point(root, L, kb_mid, L["last_saturated"]["run"], f"bisect {b['level'] + 1}")
-                L["current"] = nid
+                try:
+                    nid = _line_make_point(root, L, kb_mid, L["last_saturated"]["run"], f"bisect {b['level'] + 1}")
+                    L["current"] = nid
+                except LinePointExists as e:
+                    L["status"] = f"paused: next point {e} already exists (needs Will)"
         _write_line(root, L)
     print(f"line {a.line}: {rid} -> {v}; status {L['status']}, phase {L['phase']}"
           + (f", next {L['current']}" if L["status"] == "active" else "")
@@ -1223,7 +1473,7 @@ def lanes(a):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("what", choices=["points", "plan", "make", "extend", "assess", "lanes", "check-decay",
-                                     "line-make", "line-advance", "e-ref", "workers"])
+                                     "line-make", "line-advance", "e-ref", "workers", "reopen"])
     ap.add_argument("run", nargs="?", help="RUN folder, or ROOT for lanes / workers / line-make / line-advance")
     ap.add_argument("line", nargs="?", default=None, help="line-make / line-advance: line name, e.g. L04")
     ap.add_argument("--speed", default=os.path.join(HERE, "speed.txt"))
@@ -1259,10 +1509,15 @@ def main():
     ap.add_argument("--kb-list", default=None, help="line-make: comma list of kappa_beta, in line order")
     ap.add_argument("--bisect-depth", type=int, default=BISECT_DEPTH)
     ap.add_argument("--camp", default=None, help="workers: campaign.py for the workers and their chains")
+    ap.add_argument("--dry-run", action="store_true", help="reopen: print what would be done, change nothing")
+    ap.add_argument("--force", action="store_true", help="reopen: also a run whose EARLY_STOP is a decay / runaway")
+    ap.add_argument("--queue-rank", type=int, default=None,
+                    help="reopen: NN of the todo entry (claim order; default: the rank of its archived done entry)")
     a = ap.parse_args()
-    if a.what in ("make", "extend", "assess", "plan", "lanes", "check-decay", "line-make", "line-advance", "e-ref"):
+    if a.what in ("make", "extend", "assess", "plan", "lanes", "check-decay", "line-make", "line-advance", "e-ref",
+                  "reopen"):
         {"make": make, "extend": extend, "assess": assess, "plan": plan, "lanes": lanes, "check-decay": check_decay,
-         "line-make": line_make, "line-advance": line_advance, "e-ref": e_ref}[a.what](a)
+         "line-make": line_make, "line-advance": line_advance, "e-ref": e_ref, "reopen": reopen}[a.what](a)
         return
     if a.what == "workers":
         cmds = workers(a)

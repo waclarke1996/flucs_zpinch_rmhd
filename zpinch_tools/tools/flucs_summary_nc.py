@@ -43,7 +43,8 @@ from flucs.systems.zpinch_fourier.zpinch_readers import duplicate_mask, load_dia
 
 
 def segments(run):
-    segs = sorted(glob.glob(os.path.join(run, "t[0-9][0-9][0-9][0-9]")))
+    segs = sorted(glob.glob(os.path.join(run, "t[0-9][0-9][0-9][0-9]")) + glob.glob(os.path.join(run, "t[0-9][0-9][0-9][0-9][0-9]")),
+                  key=lambda p: int(os.path.basename(p)[1:]))   # t10000+ (reopened subcritical runs) after t9900
     return segs if segs else [run]
 
 
