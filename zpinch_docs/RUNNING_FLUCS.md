@@ -158,7 +158,10 @@ $PY $C plan                                               # campaign_plan.txt (G
 ## 8. Repo copies of the project files (backup/visibility)
 - Run `bash ~/flucs_work/flucs/zpinch_tools/sync.sh` before every commit (copies docs -> flucs/zpinch_docs/, scripts and
   verification texts from runs/ -> flucs/zpinch_tools/<same path>; never moves; refuses .nc/.png/run logs/> 1 MB).
-  New scripts must be added to its TOOLS list.
+  New scripts must be added to its TOOLS list. The docs' masters are in ~/flucs_work (incl. ANALYSIS.md since 2026-12-14).
+- sync.sh copies runs/stage4a/campaign.py and chain_run.sh INTO the repo: on a branch whose tracked copies are newer
+  than the live ones (e.g. subcrit-rules before its deployment) do not run it (it would revert them); deploy first
+  (copy the tracked files to runs/stage4a/), then sync.
 
 ## 9. Subcritical tooling (flucs branch subcrit-tools; tasks/subcritical_tooling_claude_code_task.md)
 Solver (ZPinchFourier):
@@ -235,3 +238,41 @@ $PY $C workers ROOT --workers h200:2,a100:1 [--camp PATH]    # worker folders; p
 - Tests: runs/review/subcrit_t{1..5}_*.py, subcrit_t3_rules.py, subcrit_realdata_decaying.py, subcrit_truncation.py,
   subcrit_kick_budget.py (copies in zpinch_tools/subcrit/); outputs in runs/subcrit_test/, runs/subcrit_speed*/,
   full suite (one job, commit hash in every result) in runs/subcrit_suite_<hash>/.
+
+## 9a. Subcritical rules "stationarity-1" (2026-12-14; flucs branch subcrit-rules; tasks/stageA_fixes_and_subcrit_rules_task.md)
+Rules agreed with Will 2026-12-14; code `runs/tools/stationarity.py` (repo `zpinch_tools/tools/`), shared with
+zp_analysis A8 (ANALYSIS.md §4a). New subcritical runs (`make --mode subcrit`, line members) and reopened runs carry
+point.json `subcrit` = {rules "stationarity-1 (2026-12-14)", t_init 1e4, ext 2000, cap 3e4, t_stat_min, params
+(stationarity.RULES frozen at make / reopen)}; runs without `subcrit.rules` keep the §9 rules. prod4 unchanged.
+- After every segment: check-decay, unchanged (decayed / decaying -> EARLY_STOP -> FINAL with that outcome).
+- When the segments are done (chain_run.sh -> `assess --apply`): t_end < t_init -> EXTEND to t_init. Otherwise
+  `stationarity.assess_subcrit`: window start t_w = max(t_stat_min, MSER points of Q/Q_MHD, max_y dBx, ln|c_1(B)|^2;
+  zr.mser_truncation on 50-R/vA block means from t_stat_min); window [t_w, t_end]; tests: length >= 3000; length >= 20
+  tau_int (max of Q and |c_1|^2, A7 estimator; undefined fails); halves drift (zr.drift_z, 0.1 grid) Q |z| <= 3 or
+  |rel| <= 10 %, max_y dBx |z| <= 3 or |change| <= 0.05; max_y dBx running median (50) with >= 1 zig-zag leg > 0.5 =
+  intermittent -> >= 10 legs needed. All pass -> FINAL "saturated" (outcome window = [t_w, t_end]); else EXTEND by 2000
+  (from the last segment's nominal end); at the cap 3e4 -> FINAL "not settled (cap)", outcome.open_reasons = failing
+  tests. outcome.stationarity = the whole assessment (window, tests, MSER points, quarter means, shape trend, why).
+  Line members: "not settled (cap)" advances like "not saturated (cap)" (_cap_may_advance).
+- Segment names: t10000 and later have 5 digits; campaign.seg_names, chain_run.sh, flucs_summary_nc.py and zp_analysis
+  read them in numeric order (4-digit behaviour unchanged).
+- Reopen a FINAL subcritical run under the current rules:
+```
+C=~/flucs_work/runs/stage4a/campaign.py      # after deployment (tracked copy -> runs/stage4a)
+$PY $C reopen ROOT/RUN --t-end 10000 --dry-run           # prints the plan + the current data under the new rules
+$PY $C reopen ROOT/RUN --t-end 10000 [--queue-rank NN]   # NN = claim order of the todo entry (default: old rank)
+```
+  point.json: the old outcome, FINAL text, EARLY_STOP text, subcrit entry, rules versions, date, rank and the archived
+  queue entry go into `history` (action "reopen"); outcome removed; subcrit = the current rules (t_stat_min kept);
+  segments added up to T from the last validated state (its state.nc); run.sh refreshed; FINAL (and with --force
+  EARLY_STOP) renamed *.reopened-<timestamp>; queue done/ (failed/) entry moved to queue/history/; todo entry written;
+  assess.log line. Refused: not subcritical, claimed by a worker, no FINAL (not yet reopened), a started but not
+  validated segment, EARLY_STOP decayed / decaying / runaway (unless --force). Idempotent: a second call with the same
+  or a smaller T does nothing (or only completes missing segments / todo entry); after the reopened run is FINAL again
+  the same T is still a no-op. A reopened line member never advances its line (line-advance prints and returns);
+  line-advance never makes a point that exists (folder, line history / points, queue entry): the line pauses instead.
+- Tests (CPU): `runs/review/subcrit_t6_stationarity.py WORK` (rules through assess on synthetic 1e4 runs, reopen on
+  tiny-grid FINAL runs, verdict under shortened rules CAMPAIGN_TEST_STAT="T_INIT,EXT,CAP,MIN_WINDOW,BLOCK[,N_TAU]",
+  line safety), `runs/tools/stationarity.py --selftest`, zp_analysis `tests/test_stationarity.py`; test 3 (old rules)
+  and test 5 (prod4 make / lanes byte-identical) unchanged.
+- Cost / disk of the pilot reopen: `runs/review/stageA_fixes/pilot_cost_disk.py` (-> pilot_cost_disk.txt).

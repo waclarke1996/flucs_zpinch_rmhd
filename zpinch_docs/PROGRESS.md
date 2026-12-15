@@ -855,3 +855,39 @@ NEXT (Will): review/merge; decide on DECAYING_MIN_RATE and E_ref; sync runs/stag
   flucs/tests/zpinch/DIAGNOSTICS.md are the 19 Nov version (strict subset). sync.sh copies ~/flucs_work/DIAGNOSTICS.md
   OVER zpinch_docs/: running it now would revert section 11a. Copy the repo version to ~/flucs_work first.
 - Open: Will reviews (push analysis, copy runs/analysis to the laptop); Stage B/C only after go-ahead.
+
+## Stage A review fixes, stationarity rules, pilot reopen prepared (2026-12-14/15), flucs analysis @ cc6cc9f, subcrit-rules @ 824d83c
+- Task tasks/stageA_fixes_and_subcrit_rules_task.md, stopped at §7. Nothing pushed, merged or submitted; pilot untouched
+  (reopen dry runs only; checksum of every non-.nc pilot file identical before / after).
+- analysis: A6 error blocks max(50, 2 tau_int |c1|^2) (+ n_blocks, few_blocks < 10); cache key + md5 of all code files;
+  streamer_trend_stat over [w0, w1]; Q/Q_MHD log axis (<= 0 masked, counted); C1-C4 T1 filled / T2 open; trapezoid
+  fallback; read_0d alignment notes; 5-digit segments. runs/tools/stationarity.py (zr.mser_truncation, zr.drift_z,
+  zig-zag switches of the 50-R/vA running median, A7 tau estimator moved here) + A8 per run (numbers.json, README,
+  summary.csv, A8 window band in A2 figures). DEFS A.2. Tests: synthetic 73/0, mirror 18/18, alignment 0 F,
+  regression 0 F, test_stationarity 14/0 (t10000 read in order), stationarity selftest 10/0.
+- Stage A re-run (prod4 52 + pilot 14, 0 failures, stamped cc6cc9f) vs A.1: only the A6 errors moved (2 leaves 2e-16):
+  pilot B a_k/b_k errors x1.0-4.8 (median per run; max 7.5), blocks 50-1480 R/vA, 13/14 runs < 10 blocks; prod4 6 runs
+  x <= 1.7 (runs/review/stageA_fixes/compare_before_after.txt).
+- A8 pilot: 14/14 "not settled", all on length (650-2650 < 3000 after the MSER start); also memory in 9 (n_tau
+  6.7-17.9), dBx drift L04-B05 (z -4.0, -0.17), intermittent L04-B06 (2 switches), B07 (5), B08 (6), K-P04B05-E1-T2 (1);
+  tau_int 26-276. Watch the switch test: a stationary synthetic dBx (sigma 0.15) has a median range of 0.45 (limit 0.5);
+  pilot single-level runs 0.05-0.42.
+- subcrit-rules: assess under rules "stationarity-1" (decay rules first, unchanged; settled -> saturated, +2000 up to 3e4
+  -> "not settled (cap)"); `reopen` (history, segments from the last state, queue archive + todo, --queue-rank,
+  idempotent, refusals); line-advance never advances a reopened member / never makes an existing point; 5-digit
+  segments in campaign.seg_names, chain_run.sh, flucs_summary_nc.py (live runs/tools edited; 4-digit order unchanged).
+- Suite runs/subcrit_rules_test/suite_824d83c (HEAD + tree clean at end): selftest 10/0, test 6 32/0, test 3 39/0,
+  test 5 10/0 (prod4 make / lanes input.toml, point.json, queue, lane.cfg byte-identical; run.sh: glob lines only).
+  First-attempt failures, both fixed: assess read subcrit["t_stat"] before the new branch (KeyError); reopen refused
+  a decayed run for its never-started trailing segment.
+- Docs: ~/flucs_work/DIAGNOSTICS.md <- zpinch_docs (repo was a strict superset: §11a + kyenv lines); RUNNING_FLUCS,
+  PROGRESS, NOTES_flucs, SPEC, PLAN identical; ANALYSIS.md master created and in sync.sh DOCS; RUNNING_FLUCS §9a and a
+  §8 caveat. flucs/tests/zpinch/{DIAGNOSTICS,PROGRESS}.md are stale copies (19 / 16 Nov), not touched.
+- Pilot reopen (runs/review/stageA_fixes/pilot_reopen_plan.txt, commands there): to 1e4 1063 segments, 116.7 GPU-h
+  H200 / 252.4 A100; h200:2 + a100:1 2.9 days (queue name order) or 2.0 days (--queue-rank longest first); +2000 for
+  all 14: 31.7 GPU-h H200. Disk +16.2 GB to 1e4 (15.0 MB / 100 R/vA T1, 18.1 T2), +58.9 GB to the cap; ~24 GB free
+  (126 of ~150 GB): 1e4 fits, the cap does not. Cadence options for > 1e4 (x0.63 / 0.49 / 0.35) proposed, not applied.
+- Deploy order: copy the tracked campaign.py + chain_run.sh to runs/stage4a BEFORE any sync.sh (it copies live -> repo).
+- Deletable: runs/subcrit_rules_test/t6_dev1..3 (~0.2 GB), runs/analysis/_tests, _tests_a8, _before_fixes_20261214;
+  one-off scripts runs/review/stageA_fixes/{patch_campaign,edit_analysis_md,edit_running_flucs}.py.
+- Open for Will: push both branches for review; switch-test sensitivity; cadence / disk before any run nears the cap.
