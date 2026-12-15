@@ -1,0 +1,20 @@
+# pilot reopen to t_end 1e4: makespan for workers h200:3,a100:1 (extensions: none, --cap 10000)
+# work 116.8 GPU-h on H200 (252.5 on A100); bounds: all workers busy 33.7 h, longest run on an H200 20.5 h
+case                                                        hours  days |  mean   p90 (costs +-10 %) | a100 gets first
+longest first (--queue-rank 1), H200 workers start first     38.4  1.60 |  37.1  39.7                | L04-B07-T1
+longest first (--queue-rank 1), A100 workers start first     35.0  1.46 |  35.5  37.9                | K-P04B05-E1-T2
+old ranks (name order), H200 workers start first             38.2  1.59 |  44.2  59.6                | L04-B02-T1
+old ranks (name order), A100 workers start first             37.3  1.55 |  38.4  41.2                | K-P04B05-E1-T2
+searched order, H200 workers start first                     34.4  1.43 |  35.1  37.0                | K-P04B03-E1-T1
+# longest first (--queue-rank 1), H200 workers start first:
+#    h200-2: L04-B06-T1 0.0-15.3, K-P04B05-E03-T1 15.3-21.2, K-P04B05-E1-T1 21.2-26.8, L04-B02-T1 26.8-31.7
+#    h200-1: L04-B08-T1 0.0-20.5, L04-B03-T1 20.5-26.4, K-P04B03-E03-T1 26.4-31.3, L04-B00-T1 31.3-35.0
+#    h200-0: K-P04B05-E1-T2 0.0-11.2, L04-B05-T1 11.2-23.1, K-P04B03-E1-T1 23.1-28.4, L04-B01-T1 28.4-32.7
+#    a100-0: L04-B07-T1 0.0-27.9, L04-B04-T1 27.9-38.4
+# searched order, H200 workers start first:
+#    h200-2: L04-B08-T1 0.0-20.5, K-P04B05-E03-T1 20.5-26.4, L04-B01-T1 26.4-30.7, L04-B00-T1 30.7-34.4
+#    h200-1: L04-B07-T1 0.0-12.5, K-P04B03-E03-T1 12.5-17.4, L04-B06-T1 17.4-32.7
+#    h200-0: K-P04B05-E1-T2 0.0-11.2, L04-B02-T1 11.2-16.1, L04-B05-T1 16.1-28.0, K-P04B05-E1-T1 28.0-33.6
+#    a100-0: K-P04B03-E1-T1 0.0-10.8, L04-B03-T1 10.8-23.4, L04-B04-T1 23.4-33.9
+# rank order, longest first: L04-B08-T1 L04-B06-T1 L04-B07-T1 L04-B05-T1 K-P04B05-E1-T2 K-P04B05-E03-T1 L04-B03-T1 K-P04B05-E1-T1 K-P04B03-E1-T1 K-P04B03-E03-T1 L04-B02-T1 L04-B04-T1 L04-B01-T1 L04-B00-T1
+# rank order, searched:      L04-B07-T1 L04-B08-T1 K-P04B03-E1-T1 L04-B03-T1 L04-B02-T1 K-P04B03-E03-T1 L04-B05-T1 L04-B06-T1 K-P04B05-E1-T2 K-P04B05-E03-T1 L04-B04-T1 L04-B01-T1 K-P04B05-E1-T1 L04-B00-T1

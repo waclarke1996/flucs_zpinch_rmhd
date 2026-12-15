@@ -1,0 +1,28 @@
+DRY RUN: K-P04B03-E03-T1: reopen from t1500 (state t = 1500.0523) to t_end 10000 under stationarity-1 (2026-12-14): add 85 segments t1600..t10000; outcome 'saturated' and FINAL -> point.json history; queue done/10_K-P04B03-E03-T1 -> queue/history/; enqueue todo/T1/10_K-P04B03-E03-T1
+   current data (t1500) under the new rules: not settled (length 650 < 3000)
+DRY RUN: K-P04B03-E1-T1: reopen from t1500 (state t = 1500.0527) to t_end 10000 under stationarity-1 (2026-12-14): add 85 segments t1600..t10000; outcome 'saturated' and FINAL -> point.json history; queue done/10_K-P04B03-E1-T1 -> queue/history/; enqueue todo/T1/10_K-P04B03-E1-T1
+   current data (t1500) under the new rules: not settled (length 950 < 3000; memory: window 950 = 10.1 tau_int (tau 94) < 20 tau)
+DRY RUN: K-P04B05-E03-T1: reopen from t4500 (state t = 4500.0872) to t_end 10000 under stationarity-1 (2026-12-14): add 55 segments t4600..t10000; outcome 'saturated' and FINAL -> point.json history; queue done/10_K-P04B05-E03-T1 -> queue/history/; enqueue todo/T1/10_K-P04B05-E03-T1
+   current data (t4500) under the new rules: not settled (length 2050 < 3000)
+DRY RUN: K-P04B05-E1-T1: reopen from t5000 (state t = 5000.0966) to t_end 10000 under stationarity-1 (2026-12-14): add 50 segments t5100..t10000; outcome 'not saturated (cap)' and FINAL -> point.json history; queue done/10_K-P04B05-E1-T1 -> queue/history/; enqueue todo/T1/10_K-P04B05-E1-T1
+   current data (t5000) under the new rules: not settled (length 2300 < 3000; memory: window 2300 = 8.3 tau_int (tau 276) < 20 tau)
+DRY RUN: K-P04B05-E1-T2: reopen from t2100 (state t = 2100.0496) to t_end 10000 under stationarity-1 (2026-12-14): add 79 segments t2200..t10000; outcome 'saturated' and FINAL -> point.json history; queue done/10_K-P04B05-E1-T2 -> queue/history/; enqueue todo/T2/10_K-P04B05-E1-T2
+   current data (t2100) under the new rules: not settled (length 1150 < 3000; memory: window 1150 = 14.1 tau_int (tau 82) < 20 tau; intermittent, 1 switches < 10)
+DRY RUN: L04-B00-T1: reopen from t1500 (state t = 1500.0688) to t_end 10000 under stationarity-1 (2026-12-14): add 85 segments t1600..t10000; outcome 'saturated' and FINAL -> point.json history; queue done/00_L04-B00-T1 -> queue/history/; enqueue todo/T1/00_L04-B00-T1
+   current data (t1500) under the new rules: not settled (length 650 < 3000; memory: window 650 = 17.9 tau_int (tau 36) < 20 tau)
+DRY RUN: L04-B01-T1: reopen from t1500 (state t = 1500.0439) to t_end 10000 under stationarity-1 (2026-12-14): add 85 segments t1600..t10000; outcome 'saturated' and FINAL -> point.json history; queue done/00_L04-B01-T1 -> queue/history/; enqueue todo/T1/00_L04-B01-T1
+   current data (t1500) under the new rules: not settled (length 950 < 3000; memory: window 950 = 9.5 tau_int (tau 100) < 20 tau)
+DRY RUN: L04-B02-T1: reopen from t1500 (state t = 1500.0429) to t_end 10000 under stationarity-1 (2026-12-14): add 85 segments t1600..t10000; outcome 'saturated' and FINAL -> point.json history; queue done/00_L04-B02-T1 -> queue/history/; enqueue todo/T1/00_L04-B02-T1
+   current data (t1500) under the new rules: not settled (length 650 < 3000; memory: window 650 = 9.9 tau_int (tau 66) < 20 tau)
+DRY RUN: L04-B03-T1: reopen from t1500 (state t = 1500.0387) to t_end 10000 under stationarity-1 (2026-12-14): add 85 segments t1600..t10000; outcome 'saturated' and FINAL -> point.json history; queue done/00_L04-B03-T1 -> queue/history/; enqueue todo/T1/00_L04-B03-T1
+   current data (t1500) under the new rules: not settled (length 800 < 3000)
+DRY RUN: L04-B04-T1: reopen from t4300 (state t = 4300.0785) to t_end 10000 under stationarity-1 (2026-12-14): add 57 segments t4400..t10000; outcome 'not saturated (cap)' and FINAL -> point.json history; queue done/00_L04-B04-T1 -> queue/history/; enqueue todo/T1/00_L04-B04-T1
+   current data (t4300) under the new rules: not settled (length 2100 < 3000; memory: window 2100 = 15.1 tau_int (tau 139) < 20 tau)
+DRY RUN: L04-B05-T1: reopen from t1500 (state t = 1500.0229) to t_end 10000 under stationarity-1 (2026-12-14): add 85 segments t1600..t10000; outcome 'saturated' and FINAL -> point.json history; queue done/00_L04-B05-T1 -> queue/history/; enqueue todo/T1/00_L04-B05-T1
+   current data (t1500) under the new rules: not settled (length 650 < 3000; memory: window 650 = 6.7 tau_int (tau 98) < 20 tau; max_y dBx drift z -4.0, change -0.167)
+DRY RUN: L04-B06-T1: reopen from t1500 (state t = 1500.0161) to t_end 10000 under stationarity-1 (2026-12-14): add 85 segments t1600..t10000; outcome 'saturated' and FINAL -> point.json history; queue done/00_L04-B06-T1 -> queue/history/; enqueue todo/T1/00_L04-B06-T1
+   current data (t1500) under the new rules: not settled (length 1200 < 3000; memory: window 1200 = 9.9 tau_int (tau 121) < 20 tau; intermittent, 2 switches < 10)
+DRY RUN: L04-B07-T1: reopen from t4300 (state t = 4300.0368) to t_end 10000 under stationarity-1 (2026-12-14): add 57 segments t4400..t10000; outcome 'not saturated (cap)' and FINAL -> point.json history; queue done/00_L04-B07-T1 -> queue/history/; enqueue todo/T1/00_L04-B07-T1
+   current data (t4300) under the new rules: not settled (length 2650 < 3000; intermittent, 5 switches < 10)
+DRY RUN: L04-B08-T1: reopen from t1500 (state t = 1500.0120) to t_end 10000 under stationarity-1 (2026-12-14): add 85 segments t1600..t10000; outcome 'saturated' and FINAL -> point.json history; queue done/00_L04-B08-T1 -> queue/history/; enqueue todo/T1/00_L04-B08-T1
+   current data (t1500) under the new rules: not settled (length 650 < 3000; intermittent, 6 switches < 10)

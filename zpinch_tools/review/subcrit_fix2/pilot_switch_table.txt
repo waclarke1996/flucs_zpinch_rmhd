@@ -1,0 +1,18 @@
+# switch test on the pilot's current A8 windows: old = stationarity-1 (leg > 0.5, 1 leg = intermittent), new = stationarity-2 (2026-12-15)
+# new values: switch_level 0.75, min_dwell 100, turn_hold 50, min_legs 2, min_switches 10
+run                     window length  range | old: n interm.  test | new: n interm.  test | failing tests under the new rules
+K-P04B03-E03-T1       850-1500    650   0.42 |      0      no  pass |      0      no  pass | length
+K-P04B03-E1-T1        550-1500    950   0.35 |      0      no  pass |      0      no  pass | length, memory
+K-P04B05-E03-T1      2450-4500   2050   0.29 |      0      no  pass |      0      no  pass | length
+K-P04B05-E1-T1       2700-5000   2300   0.25 |      0      no  pass |      0      no  pass | length, memory
+K-P04B05-E1-T2        950-2100   1150   0.56 |      1     yes  FAIL |      0      no  pass | length, memory
+L04-B00-T1            850-1500    650   0.08 |      0      no  pass |      0      no  pass | length, memory
+L04-B01-T1            550-1500    950   0.06 |      0      no  pass |      0      no  pass | length, memory
+L04-B02-T1            850-1500    650   0.05 |      0      no  pass |      0      no  pass | length, memory
+L04-B03-T1            700-1500    800   0.08 |      0      no  pass |      0      no  pass | length
+L04-B04-T1           2200-4300   2100   0.14 |      0      no  pass |      0      no  pass | length, memory
+L04-B05-T1            850-1500    650   0.41 |      0      no  pass |      0      no  pass | length, memory, drift_dbx
+L04-B06-T1            300-1500   1200   0.93 |      2     yes  FAIL |      0      no  pass | length, memory
+L04-B07-T1           1650-4300   2650   0.75 |      5     yes  FAIL |      0      no  pass | length
+L04-B08-T1            850-1500    650   1.78 |      6     yes  FAIL |      0      no  pass | length
+# intermittent: 4 of 14 runs under the old values, 0 under the new ones; range = max - min of the 50-R/vA running median of max_y dBx in the window

@@ -62,8 +62,9 @@ finalize() {   # summary .nc without snapshot (failure is reported, not fatal: i
 }
 
 while true; do
-segs=( $(cd "$here" && ls -d t[0-9][0-9][0-9][0-9] 2>/dev/null | sort) )
-[ ${#segs[@]} -gt 0 ] || { echo "no segments t????/ in $here"; exit 2; }
+# segment folders tNNNN and (reopened subcritical runs, t >= 10000) tNNNNN, in numeric order (4 digits: as before)
+segs=( $(cd "$here" && ls -d t[0-9][0-9][0-9][0-9] t[0-9][0-9][0-9][0-9][0-9] 2>/dev/null | sort -k1.2n) )
+[ ${#segs[@]} -gt 0 ] || { echo "no segments t????/ (t?????/) in $here"; exit 2; }
 
 # last finished segment, and clean-up of states older than it
 last=""

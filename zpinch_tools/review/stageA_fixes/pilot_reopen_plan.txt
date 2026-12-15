@@ -1,0 +1,57 @@
+Reopening runs/subcrit_pilot to t_end = 1e4 under the subcritical rules "stationarity-1" (2026-12-14): PREPARED, NOT DONE.
+Measured with pilot_cost_disk.py (-> pilot_cost_disk.txt) and the dry runs (-> pilot_reopen_dryrun.txt; pilot tree
+unchanged, checked by a checksum of every non-.nc file before / after).
+
+1. Cost (GPU-h, per run in pilot_cost_disk.txt)
+   Wall per 100-R/vA segment from chain.log (start to next start: FLUCS + validation + check-decay), last 5 segments;
+   the other GPU type from the pilot's measured ms/step (T1: H200 10.1-13.0, A100 23.2-25.5 ms/step; T2 H200 22.7;
+   T2 A100 not measured: H200 x speed.txt 40.8/18.9). Steps per segment 11.5k (L04-B00) .. 79k (L04-B08): the cost
+   is set by dt, which shrinks towards larger kappa_beta.
+   To t_end 1e4 (1063 segments, 106,300 R/vA): 116.7 GPU-h on H200 or 252.4 on A100 (sum over the 14 runs).
+   Largest: L04-B08-T1 20.5 h H200 (46.8 A100), L04-B06 15.3, L04-B07 12.5, L04-B05 11.9, K-P04B05-E1-T2 11.2.
+   Each further +2000 extension of all 14: 31.7 GPU-h H200 (68.2 A100).
+   check-decay overhead: 0.068 s per segment read (login node), 7 s per check at 100 segments, included.
+   Workers h200:2, a100:1 (classes "T2 T1"): queue name order (ranks 00 lines, 10 kicks: what lane_worker.sh does
+   with the original ranks) 69.6 h = 2.9 days; longest-first ranks (--queue-rank, below) 47.6 h = 2.0 days.
+   Not included: extensions beyond 1e4 (none of the 14 can be judged now: every run fails "length" today).
+
+2. Disk (outputs on disk ~= apparent size: 18 vs 19 MB per segment; state.nc 261 MB apparent = 77 MB on disk)
+   Nine output files per 100 R/vA: T1 15.0 MB (0d 0.89, 1d 4.43, maps 4.27, kpar 0.10, slices 1.00, kyt 1.04,
+   kytavg 1.26, shells 0.47, kyenv 1.58), T2 18.1 MB.
+   To 1e4: +16.2 GB (pilot now 6.5 GB on disk -> ~22.7 GB). One more +2000 for all 14: +4.3 GB.
+   To the 3e4 cap (all 14): +16.2 + 42.7 = +58.9 GB (-> ~65 GB).
+   Free space: Will's quota ~150 GB (no quota command on Hydra to check); `du -sh /mnt/users/clarkew` = 126 GB
+   (~/flucs_work 33 GB) -> ~24 GB free. The reopen to 1e4 fits (~8 GB left); about one extension round more fits;
+   the cap case does NOT fit.
+   Cadence options for segments beyond 1e4 (proposal only, NOT applied; would need a new CADENCE entry selected for the
+   added segments and a check that the readers' duplicate_mask / zp_analysis handle mixed save_times across segments):
+     L1: maps 5->25, slices 10->50, shells 5->25, kpar 5->25, kyt 1->5 (0d, 1d, kytavg, kyenv unchanged): 9.5 MB/100
+         (x0.63); 1e4->3e4 for all 14: +27.1 GB (full cadence: +42.7 GB).
+     L2: L1 + 1d (zp_profiles + zp_spectra) at 2.0 (the rules' 1d series at 2 R/vA): 7.3 MB/100 (x0.49); +20.8 GB.
+     L3: L2 + kytavg / kyenv windows 25->100 (D1a closure windows would be 100 R/vA; phase rms over 25 is <= 0.03 rad
+         in 13/14 pilot runs, L04-B08 0.72): 5.2 MB/100 (x0.35); +14.8 GB.
+   Even L3 does not fit the full cap case in ~8 GB: the cap case needs space (deletions or quota) whatever the cadence.
+   Deletable now (Will to decide): runs/subcrit_rules_test/t6_dev1, t6_dev2, t6_dev3 (dev runs of test 6, ~0.2 GB),
+   runs/analysis/_tests and _tests_a8 (test scratch), earlier lists (runs/DELETE_LIST_stage4a.txt, PROGRESS 2026-12-05).
+
+3. Commands (Will, after reviewing and merging both branches; nothing below has been run)
+   PY=~/flucs_work/.venv/bin/python; W=~/flucs_work; C=$W/runs/stage4a/campaign.py; P=$W/runs/subcrit_pilot
+   # a) deploy the tracked copies to the live folder (BEFORE any sync.sh: sync.sh copies live -> repo)
+   cp $W/flucs/zpinch_tools/stage4a/campaign.py $W/flucs/zpinch_tools/stage4a/chain_run.sh $W/runs/stage4a/
+   #    (runs/tools/stationarity.py and flucs_summary_nc.py are already the live = tracked versions)
+   $PY $W/runs/tools/stationarity.py --selftest                       # 10 PASS
+   # b) dry runs (change nothing; print the plan and the current data under the new rules)
+   for r in $P/L04-B0? $P/K-P04B0*; do $PY $C reopen $r --t-end 10000 --dry-run; done
+   # c) reopen, longest first (queue ranks by H200 cost; T2 is claimed first by every worker anyway)
+   i=1; for r in L04-B08-T1 L04-B06-T1 L04-B07-T1 L04-B05-T1 K-P04B05-E1-T2 L04-B03-T1 K-P04B05-E03-T1 \
+                 K-P04B05-E1-T1 K-P04B03-E1-T1 K-P04B03-E03-T1 L04-B02-T1 L04-B04-T1 L04-B01-T1 L04-B00-T1; do
+       $PY $C reopen $P/$r --t-end 10000 --queue-rank $i; i=$((i + 1)); done
+   ls $P/queue/todo/T1 $P/queue/todo/T2                               # 13 + 1 entries, 01_..14_
+   # d) workers (fresh folders; prints the queue.sh commands), then submit them
+   $PY $C workers $P --workers h200:2,a100:1
+   ~/flucs_work/queue.sh submit --gpu h200 $P/workers/W<stamp>-00-h200   # (as printed; one line per worker)
+   ~/flucs_work/queue.sh submit --gpu h200 $P/workers/W<stamp>-01-h200
+   ~/flucs_work/queue.sh submit --gpu a100 $P/workers/W<stamp>-02-a100
+   # The line L04 is "done": its reopened members never advance it (line-advance prints "was reopened").
+   # Each chain ends with assess --apply under the new rules: FINAL "saturated" (settled), else +2000 per extension
+   # up to 3e4 (disk: see 2.), or decayed / decaying (unchanged rules).
