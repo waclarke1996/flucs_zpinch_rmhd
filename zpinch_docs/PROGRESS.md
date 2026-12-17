@@ -918,3 +918,25 @@ NEXT (Will): review/merge; decide on DECAYING_MIN_RATE and E_ref; sync runs/stag
 - Deploy + sync.sh rehearsed on a clone: sync changes nothing after the deploy step. Commands for Will:
   runs/review/subcrit_fix2/pilot_reopen_commands.txt.
 - Deletable later: runs/subcrit_rules_test/{fix2_dev,suite_0f1804b}.
+
+## Subcritical pilot at t = 1e4: analysis (2026-12-17), flucs branch pilot-1e4 (off zpinch 1655cda), not pushed
+- Task tasks/pilot_1e4_analysis_task.md. Report runs/review/pilot_1e4/REPORT.md (copy + scripts: zpinch_tools/review/pilot_1e4/). No
+  runs, reopen, extend or assess; no run folder or campaign code changed. No bug found in zpinch_tools/analysis (unchanged).
+- Stage A, 14 runs: 0 failures, 3 min 01 s, caches rebuilt by themselves; runs/analysis/subcrit_pilot 304 MiB. A8 = FINAL lines.
+- Live runs: 6 settled (L04-B08, B05, B04, B02, K-P04B05-E1-T1, -E03-T1), 6 not (L04-B07 dBx drift; B06, B03, B01 memory; B00,
+  K-P04B03-E1-T1 memory + Q drift). kb 0.2, T1: line and both kicks agree (Q 0.584 / 0.585 / 0.580, <max dBx> 2.18 / 2.16 / 2.17); the
+  earlier 3.63 of L04-B05 was a transient (4->3 at 1373, 3->2 at 3029). kb 0.1: kick E1 still climbs towards L04-B03 (Q 0.67 vs 0.71).
+- Two runs decayed but are not labelled so: K-P04B03-E03-T1 (FINAL "saturated", n 0) and K-P04B05-E1-T2 ("not settled (cap)").
+  Plateau near level 1 (Q 0.161 / 0.119), slow decline from 2175 / 1325 (rate 5-7e-4), collapse from 4875 / 3725 (3.1e-3 / 7.5e-3).
+- Why no check fired: 95-97 % of the remaining E is one undamped mode, dBpar at kx = +-0.5, ky = kz = 0 (in E_turb, = Stage A
+  E_xline), so E_turb/E_turb(50) stays >= 0.33 / 0.12; "decaying" held at one check only (5900 / 4300), persistence needs two.
+  Also: drift_Q passed with Q falling by 1e4 between the halves (|z| 1.2, huge error).
+- Proposal, NOT implemented: "decayed" if over the last 300 (t >= 500) mean Q < 1e-2 of its peak AND mean (E_turb - E_xline) < 1e-2 of
+  its peak AND max dBx < 0.5. Fires at 6100 / 4400; never in the 12 live pilot runs and 52 prod4 runs. An absolute Q threshold would
+  fire in 10 quiet prod4 runs. Also: fail drift_Q if |rel. change| > 50 %.
+- T1 vs T2 (kb 0.2, E1): T1 resolved in k_z (outer third 7-9e-6). The kicks are different realisations (phases drawn in the grid's
+  shape), so the pair does not test resolution.
+- Disk: du ~ = 140.4 GiB = 150.7 GB. Over the quota if that is 150 decimal GB; 9.6 GiB free if it is 150 GiB. Will to confirm.
+- f_analyse.py globs t???? and skips t10000 silently (not fixed: campaign side).
+- For Will: quota; the decay rule; relabel the two decayed runs; extensions L04-B03 +2000 (1.4 GPU-h H200) and K-P04B03-E1-T1 +4000
+  (3.0) suggested, B06 / B01 / B00 +4000 optional (10.8 together), B07 as it is.
