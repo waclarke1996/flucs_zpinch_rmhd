@@ -211,9 +211,13 @@ def numbers(D):
         mg = -stats.on_grid(tg, t1, D["dbx_min"])
         _num(N, "dbx_negmin", *stats.mean_err(mg)[:2], "", "<-min_y dBx>", W)
         n = int(round(md))
-        _num(N, "n", n, None, "", "round(<max_y dBx>) (campaign.outcome)", W)
-        _num(N, "frac_near_n", float(np.mean(np.abs(dg - n) < camp.STREAMER_TOL)), None, "",
-             f"fraction of the 0.1 grid with |max_y dBx - n| < {camp.STREAMER_TOL} (campaign.outcome)", W)
+        if decayed(meta):        # a dead run has no level: n none, never 0 (campaign.outcome)
+            N["n"] = dict(value=None, window=list(W), source="none: outcome 'decayed' (campaign.outcome)")
+            N["frac_near_n"] = dict(value=None, window=list(W), source="none: outcome 'decayed'")
+        else:
+            _num(N, "n", n, None, "", "round(<max_y dBx>) (campaign.outcome)", W)
+            _num(N, "frac_near_n", float(np.mean(np.abs(dg - n) < camp.STREAMER_TOL)), None, "",
+                 f"fraction of the 0.1 grid with |max_y dBx - n| < {camp.STREAMER_TOL} (campaign.outcome)", W)
         _num(N, "E_turb", *stats.mean_err(stats.on_grid(tg, t1, D["E_turb"]))[:2], "box average",
              "E - E_line (campaign.subcrit_series)", W)
         _num(N, "E_line", *stats.mean_err(stats.on_grid(tg, t1, D["E_line"]))[:2], "box average", "defs.e_line", W)
@@ -403,7 +407,16 @@ def a8(D, N, P):
                    quarters_stat_window=st.jsonable(dict(window=[w0, w1], Q=st.quarter_means(sr["t0d"], sr["q"], w0, w1),
                                                          dbx=st.quarter_means(sr["t"], sr["dbx"], w0, w1))),
                    source="stationarity.assess_subcrit (runs/tools/stationarity.py) on all the run's records")
+    if decayed(meta):      # the tests stay for the record; a dead run is neither settled nor not settled
+        td = (meta["cfg"]["outcome"] or {}).get("t_decay")
+        N["A8"].update(settled=None, verdict=f"n/a: decayed at t = {td:g}" if td is not None else "n/a: decayed",
+                       tests_verdict=st.why(r))
     P["a8_window"] = r["window"]
+
+
+def decayed(meta):
+    """the run's outcome is "decayed" (point.json; subcritical runs only)."""
+    return meta["kind"] == "subcrit" and (meta["cfg"].get("outcome") or {}).get("verdict") == "decayed"
 
 
 # =============================================================================================== outputs
@@ -496,7 +509,8 @@ def readme(meta, opts, figlist):
          f"cache: {meta.get('cache')}",
          f"A8 stationarity (subcritical rules {meta.get('a8_rules') or 'n/a'}): {meta.get('a8_verdict', 'n/a')}"
          + (f"  window [{meta['a8_window'][0]:g}, {meta['a8_window'][1]:g}]" if meta.get("a8_window") else ""),
-         *([f"A8 rules: {meta['a8_rules_source']}: " + ", ".join(f"{k} {v:g}" for k, v in meta["a8_rule_values"].items())]
+         *([f"A8 rules: {meta['a8_rules_source']}: " + ", ".join(f"{k} {v:g}" if v is not None else f"{k} off"
+                                                                for k, v in meta["a8_rule_values"].items())]
            if meta.get("a8_rule_values") else []),
          "imported code: " + "; ".join(f"{k} {pc[k + '_file']} md5 {pc[k + '_md5']}" for k in ("campaign", "fa", "ts", "zr", "st")),
          f"campaign.py repo copy md5 {pc['campaign_repo_md5']} ({'same' if pc['campaign_repo_md5'] == pc['campaign_md5'] else 'DIFFERS'})",

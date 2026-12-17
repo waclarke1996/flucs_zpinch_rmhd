@@ -58,7 +58,8 @@ def subcrit(out, lines):
         st = oc["streamer_trend"]
         d = dict(Q=max(rel(v("Q_over_QMHD"), oc["Q_over_QMHD"][0]), rel(v("Q_over_QMHD", "error"), oc["Q_over_QMHD"][1])),
                  dbx=max(rel(v("dbx_max"), oc["dbx_max"][0]), rel(v("dbx_max", "error"), oc["dbx_max"][1])),
-                 frac=rel(v("frac_near_n"), oc["frac_near_n"]), end=rel(v("dbx_end"), oc["dbx_end"]))
+                 frac=0.0 if oc["verdict"] == "decayed" and v("frac_near_n") is None else
+                 rel(v("frac_near_n"), oc.get("frac_near_n")), end=rel(v("dbx_end"), oc["dbx_end"]))
         for tag in ("stat", "last"):
             k = f"streamer_trend_{tag}_slope"
             d["st_" + tag] = max(rel(v(k), st[tag]["slope"]), rel(v(k, "error"), st[tag]["sigma"]),
@@ -68,7 +69,7 @@ def subcrit(out, lines):
         ok = all(x <= 1e-9 for x in d.values()) and v("n") == oc["n"]
         nf += not ok
         lines.append(f"{rid:16s} {oc['verdict']:20s} {oc['Q_over_QMHD'][0]:8.4f}+-{oc['Q_over_QMHD'][1]:.4f}  "
-                     f"{oc['dbx_max'][0]:8.4f}+-{oc['dbx_max'][1]:.4f} {oc['n']} {oc['frac_near_n']:.3f} "
+                     f"{oc['dbx_max'][0]:8.4f}+-{oc['dbx_max'][1]:.4f} {oc['n']} {oc.get('frac_near_n', float('nan')):.3f} "
                      f"{oc['dbx_end']:8.4f}  " + " ".join(f"{x:7.1e}" for x in d.values()) + f" {'PASS' if ok else 'FAIL'}")
     return nf
 

@@ -63,6 +63,13 @@ def row(J):
              dbx_negmin_err=v(N, "dbx_negmin", "error"), n=v(N, "n"), frac_near_n=v(N, "frac_near_n"),
              dbx_end=v(N, "dbx_end"), E_turb=v(N, "E_turb"), E_turb_err=v(N, "E_turb", "error"), E_line=v(N, "E_line"),
              E_xline=v(N, "E_xline"))
+    # a decayed run (n empty): when, and the plateau it left (campaign.outcome transient)
+    tr = oc.get("transient") or {}
+    if oc.get("verdict") == "decayed":
+        r["n"] = r["frac_near_n"] = None
+    r.update(t_decay=oc.get("t_decay"), decay_rule=oc.get("decay_rule"), transient_level=tr.get("level"),
+             transient_dbx_max=(tr.get("dbx_max") or [None])[0], transient_Q=(tr.get("Q_over_QMHD") or [None])[0],
+             transient_t0=(tr.get("window") or [None, None])[0], transient_t1=(tr.get("window") or [None, None])[1])
     for k in range(1, 5):
         r[f"amp{k}_B"] = v(N, f"amp{k}_B")
         r[f"amp{k}_upar"] = v(N, f"amp{k}_upar")

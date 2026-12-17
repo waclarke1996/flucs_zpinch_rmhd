@@ -277,17 +277,23 @@ class ZPinchFourier(FourierSystem):
         fields[:, ~mask] = 0
         return fields
 
-    def _box_energy_parts(self, fields: np.ndarray) -> np.ndarray:
+    def _box_energy_parts(
+        self, fields: np.ndarray, iz: np.ndarray | None = None
+    ) -> np.ndarray:
         """
         Box-averaged (E_uperp, E_bperp, E_dbpar, E_upar) of half-plane
         fields, as the energy diagnostic: weight w = 2 for ky > 0, solved
-        modes only; E_dbpar carries the c = 1 + 1/kb weight.
+        modes only; E_dbpar carries the c = 1 + 1/kb weight. iz: fields
+        hold only these kz rows of the grid (_init_kick with init.kick_nz).
         """
         kz_b, kx_b, ky_b = self.get_broadcast_wavenumbers()
         kperp2 = kx_b**2 + ky_b**2
         weight = np.where(np.arange(self.half_ny) == 0, 1.0, 2.0)
-        weight = weight[None, None, :] * self.get_solved_grid_mask()
-        f = np.asarray(fields).reshape((self.number_of_fields, *self.half_tuple))
+        mask = self.get_solved_grid_mask()
+        if iz is not None:
+            kperp2, mask = kperp2[iz], mask[iz]
+        weight = weight[None, None, :] * mask
+        f = np.asarray(fields).reshape((self.number_of_fields, *mask.shape))
         a2 = f.real**2 + f.imag**2
         dens = (kperp2 * a2[0], kperp2 * a2[1], self.c_dbpar * a2[2], a2[3])
         return np.array([0.5 * float(np.sum(weight * d)) for d in dens])
@@ -340,6 +346,10 @@ class ZPinchFourier(FourierSystem):
         i.e. Psi(ky1) = A / (2 ky1); upar(y) = R A sin(ky1 y), i.e.
         upar(ky1) = -i R A / 2 (A = init.streamer_amp, R =
         init.streamer_upar_ratio; f(y) = 2 Re sum_{ky>0} X e^{i ky y}).
+        init.kick_nz = N (0: the run's nz): the phases are drawn, symmetrised
+        and normalised on the grid with nz = N <= dimensions.nz (same nx, ny)
+        and the field is zero-padded in kz, so runs that differ only in nz
+        start from the same field, bit for bit that of the nz = N run.
         """
         kperp_max = float(self.input["init.kperp_max"])
         kz_max = float(self.input["init.kz_max"])
@@ -352,14 +362,33 @@ class ZPinchFourier(FourierSystem):
                 "init.partition needs four non-negative fractions "
                 "(uperp, bperp, dbpar, upar)."
             )
+        nz_gen = int(self.input["init.kick_nz"]) or self.nz
+        dkz = 2.0 * np.pi / self.Lz
+        if nz_gen != self.nz and not (
+            0 < nz_gen < self.nz and 3 * kz_max / dkz < nz_gen
+        ):
+            raise InvalidFlucsInputFileError(
+                f"init.kick_nz = {nz_gen} must be <= dimensions.nz = {self.nz}"
+                f" and resolve |kz| <= init.kz_max = {kz_max} (2/3 rule)."
+            )
+        # kz rows of the run's grid that form the generation grid (FFT order)
+        rows = None
+        if nz_gen != self.nz:
+            rows = np.arange(nz_gen)
+            rows[(nz_gen + 1) // 2 :] += self.nz - nz_gen
         kz_b, kx_b, ky_b = (
             np.broadcast_to(k, self.half_tuple)
             for k in self.get_broadcast_wavenumbers()
         )
+        solved = self.get_solved_grid_mask().astype(bool)
+        if rows is not None:
+            kz_b, kx_b, ky_b, solved = (
+                a[rows] for a in (kz_b, kx_b, ky_b, solved)
+            )
         kperp = np.sqrt(kx_b**2 + ky_b**2)
         tol = 1e-9
         band = (
-            self.get_solved_grid_mask().astype(bool)
+            solved
             & (kperp > tol)
             & (kperp <= kperp_max + tol)
             & (np.abs(kz_b) <= kz_max + tol)
@@ -367,22 +396,22 @@ class ZPinchFourier(FourierSystem):
         )
         rng = np.random.default_rng(self.input["init.rand_seed"])
         phases = rng.uniform(
-            0.0, 2.0 * np.pi, (self.number_of_fields, *self.half_tuple)
+            0.0, 2.0 * np.pi, (self.number_of_fields, *band.shape)
         )
         inv_k = np.where(band, 1.0 / np.where(band, kperp, 1.0), 0.0)
         mag = np.stack([inv_k, inv_k, band.astype(float), band.astype(float)])
         fields = (mag * np.exp(1j * phases)).astype(self.complex)
         # ky = 0: partner (-kz, -kx) of each mode = conjugate (as _white_noise)
-        ikz = np.arange(self.nz)[:, None]
+        ikz = np.arange(nz_gen)[:, None]
         ikx = np.arange(self.nx)[None, :]
-        cikz, cikx = (-ikz) % self.nz, (-ikx) % self.nx
+        cikz, cikx = (-ikz) % nz_gen, (-ikx) % self.nx
         lin = ikz * self.nx + ikx
         clin = cikz * self.nx + cikx
         partner = np.conj(fields[:, cikz, cikx, 0])
         ky0 = fields[:, :, :, 0]
         ky0[:] = np.where((lin > clin)[None], partner, ky0)
         fields[:, ~band] = 0
-        e = self._box_energy_parts(fields)
+        e = self._box_energy_parts(fields, rows)
         for i in range(self.number_of_fields):
             target = part[i] * energy
             if target == 0.0:
@@ -394,7 +423,13 @@ class ZPinchFourier(FourierSystem):
                 )
             else:
                 fields[i] *= np.sqrt(target / e[i])
-        e_kick = self._box_energy_parts(fields)
+        e_kick = self._box_energy_parts(fields, rows)
+        if rows is not None:
+            padded = np.zeros(
+                (self.number_of_fields, *self.half_tuple), dtype=self.complex
+            )
+            padded[:, rows] = fields
+            fields = padded
         if amp != 0.0 or ratio != 0.0:
             dky = 2.0 * np.pi / self.Ly
             ikz1, ikx1, iky1 = self._mode_index(0.0, dky, 0.0)
@@ -408,7 +443,8 @@ class ZPinchFourier(FourierSystem):
             + ", ".join(f"{x:.16e}" for x in e_kick)
             + f" (E_kick = {e_kick.sum():.16e}); streamer A = {amp}, "
             f"R = {ratio}; E_box = "
-            f"{self._box_energy_parts(fields).sum():.16e}",
+            f"{self._box_energy_parts(fields).sum():.16e}"
+            + ("" if rows is None else f"; drawn on nz = {nz_gen}, padded"),
             source=self,
         )
 

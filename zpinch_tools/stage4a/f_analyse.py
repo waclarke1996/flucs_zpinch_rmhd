@@ -9,7 +9,7 @@ median over the second half of the run (t_saturation(); the campaign extension r
 --at-times: spectra, zp_scalars and k_par only from the records at these times (|dt| < 0.05), e.g. the snapshot
 times of e_analyse.py, for a like-for-like comparison (maps are window averages and stay as they are).
 
-RUN = folder with segments t????/ (or a single run folder). Uses
+RUN = folder with segments t????/ and t?????/ (or a single run folder). Uses
   output.0d.nc   energy (Q/Q_MHD, E, E_kx0, dt) + zp_scalars       -> series, runaway, two-state labels (tools/two_state.py)
   output.1d.nc   zp_spectra (1 R/vA)                               -> state-conditioned E(k_perp), E(|k_z|): outer-third
                                                                       energy and pile-up (energy PER MODE, shells 2 / 4)
@@ -87,7 +87,9 @@ def main():
     a = ap.parse_args()
     RUN = os.path.abspath(a.run.rstrip("/"))
     name = os.path.basename(RUN)
-    segs = sorted(glob.glob(f"{RUN}/t[0-9][0-9][0-9][0-9]")) or [RUN]
+    # tNNNN, and tNNNNN from t = 10000 (reopened subcritical runs), in numeric order (4 digits: as before)
+    segs = sorted(glob.glob(f"{RUN}/t[0-9][0-9][0-9][0-9]") + glob.glob(f"{RUN}/t[0-9][0-9][0-9][0-9][0-9]"),
+                  key=lambda s: int(os.path.basename(s)[1:])) or [RUN]
     out = []
 
     def say(s=""):

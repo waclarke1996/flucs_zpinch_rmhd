@@ -12,19 +12,25 @@ Subcritical campaign (zpinch_docs/RUNNING_FLUCS.md "Subcritical tooling"; prod4 
     python campaign.py make RUN --kP X --kb Y --tier T1 --mode subcrit --ic kick --kick-energy E [--streamer A,R ...]
     python campaign.py make RUN ... --mode subcrit --ic continuation|scaled --donor DONOR_RUN [--scale s1,s2,s3,s4]
                                      [--auto-extend --enqueue]  (todo entry in RUN's parent ROOT/queue)
+                                     [--cap C] [--kick-nz N] [--dry-run]  (--cap: end of the automatic extensions)
     python campaign.py check-decay RUN                          -> rc 20 + EARLY_STOP if decayed / decaying
-    python campaign.py line-make ROOT LINE --kP X --donor RUN --kb-list kb1,kb2,...  [--tier T1 ...]
+    python campaign.py line-make ROOT LINE --kP X --donor RUN --kb-list kb1,kb2,...  [--tier T1 --cap C ...]
+                                     (the list may run up or down in kappa_beta; every member starts from its donor's
+                                     FINAL state = the last validated state of the donor's folder at that moment)
     python campaign.py line-advance ROOT LINE                   (lane worker, after a line member's FINAL)
     python campaign.py e-ref RUN                                -> time-averaged E, E_turb over the statistics window
     python campaign.py workers ROOT --workers h200:2,rtx:1 [--camp CAMPAIGN_PY]  -> worker folders + queue commands
     python campaign.py reopen RUN [RUN ...] --t-end T [--cap C] [--dry-run] [--force] [--queue-rank NN]  -> reopen FINAL
                                      subcritical runs under the current rules (history in point.json, segments up to T,
                                      automatic extensions up to C, todo entry) after a disk check; idempotent
-Subcritical rules "stationarity-2" (Will 2026-12-14/15; new subcritical runs and reopened ones; point.json subcrit.rules):
+    python campaign.py recheck-decay RUN [RUN ...] [--apply]    -> the current decay rules on FINAL runs (dry run by
+                                     default); a run they call "decayed" gets that outcome, the old one goes to history
+Subcritical rules "stationarity-3" (Will 2026-12-14/15/18; new subcritical runs and reopened ones; point.json subcrit.rules):
     t_init 1e4; window, verdict and extensions from runs/tools/stationarity.assess_subcrit (MSER window start, length
     >= 3000 and >= 20 tau_int, halves drift of Q and max_y dBx, switch count): settled -> FINAL "saturated"; else
     +2000 per extension up to the cap (3e4, or reopen --cap) -> FINAL "not settled (cap)" with the failing tests.
-    Decay rules unchanged.
+    Decay rules of runs with point.json subcrit.decay (DECAY_RULES, frozen): "decayed" on E_turb - E_xline, and the
+    late-decay test (task pilot_fixes_and_round2, 2026-12-18); runs without it keep the rules of 2026-12-06/08.
 
 Chains: segments of SEG = 100 R/vA (multiple of every save_time), white noise 1e-5 seed 257 (1e-3 is NOT linear on
 these grids: |X_k| = amplitude on every mode gives E(0) = 0.6 at 1e-5 on T2, i.e. 6e3 at 1e-3, above saturation).
@@ -156,14 +162,29 @@ E_REF = dict(value=238.4293, error=68.475, run="runs/prod4/P04B09-T2-k8", kP=0.8
                         "t_s = t_sat + 50 rounded up to 10 (assess rule); error = zpinch_runtools.mean_and_error on the "
                         "0.1 grid; e_turb = the same average of E_turb = E - E_line; computed by `campaign.py e-ref "
                         "RUN` (2026-12-06)")
-# Subcritical statistics rules "stationarity-2" (Will 2026-12-14, tasks/stageA_fixes_and_subcrit_rules_task.md section 0;
-#   switch test revised 2026-12-15, tasks/subcrit_rules_fix2_task.md section 2):
+# Decay rules of "stationarity-3" (Will 2026-12-18, tasks/pilot_fixes_and_round2_task.md 1.1), frozen in point.json
+#   subcrit.decay at make / reopen; E_nz = E_turb - E_xline, E_xline = energy of the k_y = k_z = 0 modes (Stage A's
+#   defs.e_xline): one box-scale dBpar(x) mode there is undamped and kept E_turb at >= 0.12 of E_turb(50) in two dead
+#   pilot runs.
+#   1. the "decayed" rule above reads E_nz instead of E_turb, also in its reference at T_REF;
+#   2. late-decay test, at every check (end of a validated segment) t_c >= t_min, over the last win = 300 R/vA:
+#        (a) |mean Q/Q_MHD| < q_frac x its largest such mean so far, (b) mean E_nz < e_frac x its largest so far ("so
+#        far" = the windows ending at this and the earlier checks >= t_min), (c) max_y dBx < dbx_max throughout.
+#      All three -> "decayed" at once. (a) and (b) with a streamer (not (c)): the fossil hold, i.e. "decayed" only if
+#      (a) and (b) also held at the last check at or before t_c - hold. No absolute Q threshold (quiet prod4 runs have
+#      Q ~ 1e-7 with steady energy).
+#   "decaying" is unchanged (E_turb).
+DECAY_RULES = dict(energy="E_turb - E_xline", t_min=500.0, win=300.0, q_frac=1e-2, e_frac=1e-2, dbx_max=DBX_MAX,
+                   hold=FOSSIL_HOLD)
+TRANSIENT_BLOCK = 50.0    # outcome.transient: block means of the plateau fit
+# Subcritical statistics rules "stationarity-3" (Will 2026-12-14, tasks/stageA_fixes_and_subcrit_rules_task.md section 0;
+#   switch test revised 2026-12-15, tasks/subcrit_rules_fix2_task.md section 2; drift guard 2026-12-18):
 #   new subcritical runs (make --mode subcrit) and reopened ones carry point.json subcrit = {rules, t_init, ext, cap,
-#   params (stationarity.RULES at make / reopen time), t_stat_min}; assess then takes the window, the verdict and the
+#   params (stationarity.RULES at make / reopen time), decay (DECAY_RULES), t_stat_min}; assess then takes the window, the verdict and the
 #   extensions from stationarity.assess_subcrit. Runs without subcrit.rules keep the rules of 2026-12-04..08 (SUBCRIT
 #   above). Test override (tiny grids only): CAMPAIGN_TEST_STAT="T_INIT,EXT,CAP,MIN_WINDOW,BLOCK[,N_TAU]"
 #   (min_dwell = 2 BLOCK, turn_hold = BLOCK, as in the real rules).
-SUBCRIT_RULES = "stationarity-2 (2026-12-15)"        # == stationarity.RULES_VERSION (checked in subcrit_rules())
+SUBCRIT_RULES = "stationarity-3 (2026-12-18)"        # == stationarity.RULES_VERSION (checked in subcrit_rules())
 SUBCRIT_STAT = dict(t_init=1.0e4, ext=2000.0, cap=3.0e4)
 if os.environ.get("CAMPAIGN_TEST_STAT"):
     _w = [float(x) for x in os.environ["CAMPAIGN_TEST_STAT"].split(",")]
@@ -195,6 +216,7 @@ if os.environ.get("CAMPAIGN_TEST_DECAY"):
         BOOT_BLOCK = _v[10]
     if len(_v) > 11:
         FOSSIL_HOLD = _v[11]
+        DECAY_RULES["hold"] = FOSSIL_HOLD
 
 
 def grid_points():
@@ -275,7 +297,9 @@ def segment_toml(cfg, tfinal, prev):
         init = (f'method = "kick"{"  # ignored: restart" if prev else ""}\nenergy = {k["energy"]!r}\n'
                 f'kperp_max = {k["kperp_max"]!r}\nkz_max = {k["kz_max"]!r}\n'
                 f'partition = {[float(x) for x in k["partition"]]!r}\nrand_seed = {k["seed"]}\n'
-                f'streamer_amp = {k["streamer_amp"]!r}\nstreamer_upar_ratio = {k["streamer_upar_ratio"]!r}\n')
+                f'streamer_amp = {k["streamer_amp"]!r}\nstreamer_upar_ratio = {k["streamer_upar_ratio"]!r}\n'
+                + (f'kick_nz = {k["nz"]}  # field drawn on the nz = {k["nz"]} grid, zero-padded in k_z\n' if k.get("nz")
+                   else ""))
     else:
         init = (f'method = "white_noise"{"  # ignored: restart" if prev or donor else ""}\n'
                 f'amplitude = {cfg["amplitude"]!r}\nrand_seed = {cfg["seed"]}\n')
@@ -374,16 +398,26 @@ def make(a):
         cfg["ic"] = make_ic(a, ic_type)
     if mode == "subcrit":
         tsm = a.t_stat_min if getattr(a, "t_stat_min", None) is not None else T_STAT_MIN.get(ic_type or "kick")
-        cfg.update(mode="subcrit", decay_check=True, subcrit=subcrit_rules(tsm), e_ref=dict(E_REF))
+        cfg.update(mode="subcrit", decay_check=True, subcrit=subcrit_rules(tsm, getattr(a, "cap", None)),
+                   e_ref=dict(E_REF))
         if cfg.get("ic", {}).get("kick"):
             cfg["ic"]["kick"]["energy_over_e_ref"] = cfg["ic"]["kick"]["energy"] / E_REF["value"]
+    elif getattr(a, "cap", None) is not None:
+        raise SystemExit("make --cap is for --mode subcrit only")
     if getattr(a, "line", None):
         cfg["line"] = a.line
     if a.t_end == "auto":
-        t_end = cfg["subcrit"]["t_init"] if mode == "subcrit" else t_initial(gd, a.seg)
+        t_end = min(cfg["subcrit"]["t_init"], cfg["subcrit"]["cap"]) if mode == "subcrit" else t_initial(gd, a.seg)
     else:
         t_end = float(a.t_end)
+    if mode == "subcrit" and getattr(a, "cap", None) is not None and cfg["subcrit"]["cap"] < t_end - 1e-9:
+        raise SystemExit(f"make: --cap {cfg['subcrit']['cap']:g} is below --t-end {t_end:g}")
+    kick = cfg.get("ic", {}).get("kick") or {}
+    if kick.get("nz") and not (kick["nz"] <= cfg["nz"] and 3 * kick["kz_max"] < kick["nz"]):
+        raise SystemExit(f"--kick-nz {kick['nz']}: must be <= the run's nz {cfg['nz']} and hold |k_z| <= {kick['kz_max']:g}")
     cfg["t_init"] = t_end
+    if getattr(a, "dry_run", False):
+        return make_dry_run(a, run, cfg, t_end)
     os.makedirs(run)
     try:
         if cfg.get("ic", {}).get("donor"):
@@ -396,8 +430,44 @@ def make(a):
     print(f"{run}: {rid} kP {kP:.4f} kb {kb:.4f} {tier} grid {cfg['nx']}x{cfg['ny']}x{cfg['nz']} gamma_d {gd:.3f}; "
           f"segments {new[0]}..{new[-1]} (t_end {t_end:g})"
           + (f"; ic {cfg['ic']['type']}" if "ic" in cfg else "") + (f"; mode {mode}" if mode != "prod" else ""))
+    donor_note(cfg)
     if getattr(a, "enqueue", False):
         enqueue(os.path.dirname(run), rid, tier, getattr(a, "rank", 10))
+
+
+def donor_note(cfg):
+    """print which donor state a continuation starts from (and a warning if the donor is not FINAL: its state is then
+    that of an earlier end)."""
+    d = cfg.get("ic", {}).get("donor")
+    if d:
+        pt, g = d["parameters"], (cfg["nx"], cfg["ny"], cfg["nz"])
+        dg = (pt["nx"], pt["ny"], pt["nz"])
+        print(f"   donor {d['run_id']}: {d['state_src']}, t = {d['t_state']:.4f}, kb {pt['kb']:g} -> {cfg['kb']:g}"
+              + ("" if dg == g else f", grid {dg} -> {g} (common modes copied, the others zero)")
+              + ("; donor FINAL" if d["final"] else "; WARNING: the donor is NOT FINAL (its state is that of an earlier end)"))
+
+
+def make_dry_run(a, run, cfg, t_end):
+    """make --dry-run: what make would write, without writing anything."""
+    sub = cfg.get("subcrit") or {}
+    segs = int(np.ceil(t_end / cfg["seg"] - 1e-9))
+    print(f"DRY RUN: would make {run}: kP {cfg['kP']:.4f} kb {cfg['kb']:.4f} {cfg['tier']} grid {cfg['nx']}x{cfg['ny']}x"
+          f"{cfg['nz']}, {segs} segments to t_end {t_end:g}" + (f", cap {sub['cap']:g}, rules {sub['rules']}" if sub else "")
+          + (f", ic {cfg['ic']['type']}" if "ic" in cfg else "") + (f", line {cfg['line']}" if cfg.get("line") else ""))
+    k = cfg.get("ic", {}).get("kick")
+    if k:
+        print(f"   kick: E {k['energy']:g}, seed {k['seed']}, k_perp <= {k['kperp_max']:g}, |k_z| <= {k['kz_max']:g}"
+              + (f", drawn on nz = {k['nz']} and zero-padded to nz = {cfg['nz']}" if k.get("nz") else f", drawn on nz = {cfg['nz']}"))
+    donor_note(cfg)
+    b = DISK_MB100.get(cfg["tier"], max(DISK_MB100.values())) * 1e6 * max(t_end, sub.get("cap", t_end)) / 100.0
+    st = DISK_STATE.get(cfg["tier"], max(DISK_STATE.values())) * 1e9
+    d = cfg.get("ic", {}).get("donor")
+    dn = os.path.getsize(d["state_src"]) if d else 0
+    print(f"   disk to the cap: +{(b + st + dn) / 2 ** 30:.2f} GiB (outputs {b / 2 ** 30:.2f}, final state, donor copy)"
+          + ("; would be enqueued: todo/" + f"{cfg['tier']}/{getattr(a, 'rank', 10):02d}_{cfg['run_id']}"
+             if getattr(a, "enqueue", False) else ""))
+    if getattr(a, "enqueue", False) and _queue_entries(os.path.dirname(run), cfg["run_id"]):
+        print(f"   WARNING: {cfg['run_id']} already has a queue entry: it would not be enqueued again")
 
 
 def _stationarity():
@@ -410,15 +480,15 @@ def _stationarity():
 
 
 def subcrit_rules(t_stat_min, cap=None):
-    """point.json "subcrit" entry of the current rules: {rules, t_init, ext, cap, t_stat_min, params}, params =
-    stationarity.RULES (+ CAMPAIGN_TEST_STAT overrides) frozen into the run, so a later change of the module defaults
+    """point.json "subcrit" entry of the current rules: {rules, t_init, ext, cap, t_stat_min, params, decay},
+    decay = DECAY_RULES, params = stationarity.RULES (+ CAMPAIGN_TEST_STAT overrides) frozen into the run, so a later change of the module defaults
     never changes a run's rules silently. cap: end of the automatic extensions (reopen --cap; default SUBCRIT_STAT)."""
     st = _stationarity()
     cap = float(SUBCRIT_STAT["cap"] if cap is None else cap)
     params = dict(st.RULES, **_STAT_TEST)
     params.update(t_init=SUBCRIT_STAT["t_init"], ext=SUBCRIT_STAT["ext"], cap=cap)
     return dict(rules=SUBCRIT_RULES, t_init=SUBCRIT_STAT["t_init"], ext=SUBCRIT_STAT["ext"], cap=cap,
-                t_stat_min=float(t_stat_min), params=params)
+                t_stat_min=float(t_stat_min), params=params, decay=dict(DECAY_RULES))
 
 
 def write_point(run, cfg):
@@ -448,6 +518,8 @@ def make_ic(a, ic_type):
         part = [float(x) for x in a.kick_partition.split(",")] if a.kick_partition else KICK["partition"]
         ic["kick"] = dict(energy=float(a.kick_energy), kperp_max=float(a.kick_kperp_max), kz_max=float(a.kick_kz_max),
                           partition=part, seed=int(a.kick_seed), streamer_amp=sa, streamer_upar_ratio=sr)
+        if getattr(a, "kick_nz", None):        # field drawn on another (coarser) k_z grid: the same on T1 and T2
+            ic["kick"]["nz"] = int(a.kick_nz)
         if a.donor:
             raise SystemExit("--donor is for --ic continuation|scaled")
     elif ic_type in ("continuation", "scaled"):
@@ -521,7 +593,9 @@ def subcrit_series(run, cfg):
         E_line = sum_{k_y > 0} [k_y^2 (|Phi|^2 + |Psi|^2) + c |dBpar|^2 + |upar|^2]   (w = 2 times the 1/2).
       dbx = max_y dBx(y), dBx = -d_y Psibar from line_y (reader mean_profiles, on the run's ny).
     dbx1sq = |dBx_{ky=1}|^2 = |ky Psi_{ky=1}|^2 of the line_y coefficient (real-space amplitude 2 |.|).
-    Returns dict t, E, E_line, E_turb, dbx, dbx1sq, e_turb0 (= E_turb at the first record, t = 0 for kicks and
+      E_xline = energy of the x-line k_y = k_z = 0 (all four fields, both signs of k_x, w = 1; Stage A defs.e_xline):
+        1/2 sum_{k_x != 0} [k_x^2 (|Phi|^2 + |Psi|^2) + c |dBpar|^2 + |upar|^2];  E_nz = E_turb - E_xline.
+    Returns dict t, E, E_line, E_turb, E_xline, E_nz, dbx, dbx1sq, e_turb0 (= E_turb at the first record, t = 0 for kicks and
     continuations), e_turb_ref (= E_turb at t = T_REF, the decay rules' reference; None before T_REF), and
     (t0d, q) = Q/Q_MHD at the 0d times.
     """
@@ -544,12 +618,15 @@ def subcrit_series(run, cfg):
     e_line = (ky[pos] ** 2 * (a2[:, 0, pos] + a2[:, 1, pos]) + c * a2[:, 2, pos] + a2[:, 3, pos]).sum(axis=1)
     e_at = np.interp(t1, t0, e0)
     e_turb = e_at - e_line
+    kx = np.asarray(mp["kx_line"], float)
+    x2, nx0 = np.abs(np.asarray(mp["line_x"])[o]) ** 2, kx != 0
+    e_xline = 0.5 * (kx[nx0] ** 2 * (x2[:, 0, nx0] + x2[:, 1, nx0]) + c * x2[:, 2, nx0] + x2[:, 3, nx0]).sum(axis=1)
     dbx = np.asarray(mp["dBx_y"])[o].max(axis=1)
     i1 = int(np.argmin(np.abs(ky - 1.0)))
     dbx1sq = np.abs(ky[i1] * L[:, 1, i1]) ** 2          # |dBx_{ky=1}|^2, line_y coefficient (dBx = -i ky Psi)
     i3 = int(np.argmin(np.abs(ky - 3.0)))
     c3abs = np.abs(ky[i3] * L[:, 1, i3]) if abs(ky[i3] - 3.0) < 1e-9 else None    # |c_3(B)| (shape trend, no rule)
-    return dict(t=t1, E=e_at, E_line=e_line, E_turb=e_turb, dbx=dbx, dbx1sq=dbx1sq, e_turb0=float(e_turb[0]),
+    return dict(t=t1, E=e_at, E_line=e_line, E_turb=e_turb, E_xline=e_xline, E_nz=e_turb - e_xline, dbx=dbx, dbx1sq=dbx1sq, e_turb0=float(e_turb[0]),
                 e_turb_ref=e_turb_ref(t1, e_turb), t0d=t0, q=q, c3abs=c3abs)
 
 
@@ -606,10 +683,59 @@ def hold_text(info):
             if info.get("hold_ok") else "")
 
 
-def decay_verdict(sr, t_end=None):
+def _late_cond(sr, ends, R):
+    """
+    the late-decay test (DECAY_RULES 2) at the check ends[-1]; ends = all check times up to it. Window of a check t_c:
+    the records in (t_c - win, t_c]. Returns None before t_min, else dict(t, q_ratio = |<Q>| / largest <Q> so far,
+    e_ratio = <E_nz> / largest so far, dbx_max in the window, dead = (a) and (b)).
+    """
+    ends = [x for x in ends if x >= R["t_min"] - 1.0 and x <= ends[-1]]      # 1.0: a check is snapped to a record
+    if not ends:
+        return None
+
+    def mean(t, x, te):
+        m = (t > te - R["win"] + 1e-6) & (t <= te + 0.05)
+        return float(x[m].mean()) if m.any() else np.nan
+    t0, q, t1 = np.asarray(sr["t0d"]), np.asarray(sr["q"]), np.asarray(sr["t"])
+    Q = np.array([mean(t0, q, x) for x in ends])
+    E = np.array([mean(t1, np.asarray(sr["E_nz"]), x) for x in ends])
+    pq, pe = np.nanmax(Q), np.nanmax(E)
+    w = (t1 > ends[-1] - R["win"] + 1e-6) & (t1 <= ends[-1] + 1e-6)
+    rq, re_ = (abs(Q[-1]) / pq if pq > 0 else np.nan), (E[-1] / pe if pe > 0 else np.nan)
+    return dict(t=float(ends[-1]), q_ratio=float(rq), e_ratio=float(re_), dbx_max=float(np.asarray(sr["dbx"])[w].max()),
+                dead=bool(rq < R["q_frac"] and re_ < R["e_frac"]))
+
+
+def late_decay(sr, ends, R):
+    """(holds, info) of the late-decay test with the fossil hold at the check ends[-1] (see DECAY_RULES); info None before
+    t_min. With a streamer (max_y dBx >= dbx_max in the window) info carries hold, t_hold, hold_ok."""
+    c = _late_cond(sr, ends, R)
+    if c is None or not c["dead"]:
+        return False, c
+    if c["dbx_max"] < R["dbx_max"]:
+        return True, c
+    prev = [x for x in ends if x <= ends[-1] - R["hold"] + 1.0]
+    p = _late_cond(sr, prev, R) if prev else None
+    c.update(hold=R["hold"], t_hold=p["t"] if p else None, hold_ok=bool(p and p["dead"]))
+    return c["hold_ok"], c
+
+
+def late_text(info):
+    """log text of the late-decay test ('' without it or before its first check)."""
+    c = info.get("late")
+    if not c:
+        return ""
+    return (f" late: Q/peak {c['q_ratio']:.2e} E_nz/peak {c['e_ratio']:.2e} max dBx {c['dbx_max']:.3f}"
+            + (f" (streamer: fossil hold not passed, t_hold {c['t_hold']})" if c.get("hold_ok") is False else ""))
+
+
+def decay_verdict(sr, t_end=None, rules=None, t_checks=None, decaying=True):
     """
     ("decayed" | "decaying" | None, info dict) for the series sr (subcrit_series) up to t_end (default: last
-    record). Rules and thresholds: module constants DECAY_* / DECAYING_* / DBX_MAX (see their comment).
+    record). Thresholds: module constants DECAY_* / DECAYING_* / DBX_MAX (see their comment). rules = the run's frozen
+    point.json subcrit.decay (DECAY_RULES): the "decayed" rule reads E_nz and the late-decay test is applied too, its
+    earlier windows ending at the check times t_checks (default: every SEG back from t_end); None: the rules of
+    2026-12-06/08 (E_turb, no late test). info["rule"] of a "decayed": "ratio" or "late". decaying=False skips that rule.
     """
     t, e, dbx = sr["t"], sr["E_turb"], sr["dbx"]
     t_end = float(t[-1]) if t_end is None else float(t_end)
@@ -617,10 +743,16 @@ def decay_verdict(sr, t_end=None):
     t, e, dbx = t[k], e[k], dbx[k]
     eref = e_turb_ref(t, e)
     info = dict(t_end=t_end, e_turb0=sr["e_turb0"], t_ref=T_REF, e_turb_ref=eref, e_turb_end=float(e[-1]))
+    e_turb = e
+    if rules:
+        e = np.asarray(sr["E_nz"])[k]
+        eref = e_turb_ref(t, e)
+        info.update(e_nz_ref=eref, e_nz_end=float(e[-1]))
     if t_end >= DECAY_T_MIN - 1e-9:
         ok, slope, ratio = _decayed_cond(t, e, t_end, eref)
         w = t >= t_end - DECAY_WIN - 1e-9
         info.update(decay_slope=slope, decay_dbx_max=float(dbx[w].max()), decay_ratio=ratio)
+        info["rule"] = "ratio"
         if ok and dbx[-1] < DBX_MAX:
             return "decayed", info
         if ok:                             # streamer at the current record: fossil hold
@@ -630,7 +762,21 @@ def decay_verdict(sr, t_end=None):
             info.update(fossil_hold=FOSSIL_HOLD, t_hold=th, hold_ok=bool(held))
             if held:
                 return "decayed", info
-    if t_end >= DECAYING_T_MIN - 1e-9:
+    info.pop("rule", None)
+    if rules:
+        ends = np.arange(t_end, 0.0, -SEG)[::-1] if t_checks is None else [x for x in t_checks if x <= t_end + 1e-6]
+        ends = [float(x) for x in ends]
+        if not ends or abs(ends[-1] - t_end) > 1e-6:
+            ends.append(t_end)
+        dead, late = late_decay(sr, ends, rules)
+        info["late"] = late
+        if dead:
+            info["rule"] = "late"
+            if "hold" in late:
+                info.update(fossil_hold=late["hold"], t_hold=late["t_hold"], hold_ok=True)
+            return "decayed", info
+    e = e_turb
+    if decaying and t_end >= DECAYING_T_MIN - 1e-9:
         w = t >= max(t_end - DECAYING_WIN, T_REF) - 1e-9
         slope, sig = log_trend(t[w], e[w])
         info.update(trend_slope=slope, trend_sigma=sig, trend_dbx_max=float(dbx[w].max()),
@@ -647,7 +793,24 @@ def check_times(run):
             if os.path.exists(os.path.join(run, x, "SEG_OK"))]
 
 
-def decay_verdict_checked(sr, t_checks):
+def _snap(t, x):
+    """the last record time at or before x (a check time from SEG_OK, e.g. 200.01 -> 200.0); x itself without one."""
+    k = t <= x + 1e-6
+    return float(t[k][-1]) if k.any() else float(x)
+
+
+def first_decayed(sr, t_checks, rules):
+    """(index, info) of the first check at which the "decayed" rules hold (recheck-decay), or (None, info of the last)."""
+    t = np.asarray(sr["t"])
+    ends, info = [_snap(t, x) for x in t_checks], {}
+    for i, x in enumerate(ends):
+        what, info = decay_verdict(sr, x, rules, ends[:i + 1], decaying=False)
+        if what == "decayed":
+            return i, info
+    return None, info
+
+
+def decay_verdict_checked(sr, t_checks, rules=None):
     """
     decay_verdict at the last check t_checks[-1] with persistence for "decaying": it is returned only if
     decay_verdict also gave "decaying" at the previous check t_checks[-2]; otherwise (None, info) with
@@ -656,14 +819,11 @@ def decay_verdict_checked(sr, t_checks):
     time, e.g. 200.01, the records may sit at 200.0), so the current check equals decay_verdict(sr) at the last record.
     """
     t = np.asarray(sr["t"])
-
-    def snap(x):
-        k = t <= x + 1e-6
-        return float(t[k][-1]) if k.any() else float(x)
-    what, info = decay_verdict(sr, snap(t_checks[-1]))
+    ends = [_snap(t, x) for x in t_checks]
+    what, info = decay_verdict(sr, ends[-1], rules, ends)
     if what == "decaying":
-        tp = snap(t_checks[-2]) if len(t_checks) > 1 else None
-        prev = decay_verdict(sr, tp)[0] if tp is not None else None
+        tp = ends[-2] if len(ends) > 1 else None
+        prev = decay_verdict(sr, tp, rules, ends[:-1])[0] if tp is not None else None
         info.update(decaying_prev=prev, t_prev_check=tp)
         if prev != "decaying":
             what = None
@@ -683,17 +843,20 @@ def check_decay(a):
     cfg = json.load(open(os.path.join(run, "point.json")))
     sr = subcrit_series(run, cfg)
     forced = cfg["run_id"] in [x for x in os.environ.get("CAMPAIGN_TEST_FORCE_DECAY", "").split(",") if x]
-    what, info = decay_verdict_checked(sr, check_times(run))
+    rules = (cfg.get("subcrit") or {}).get("decay")
+    what, info = decay_verdict_checked(sr, check_times(run), rules)
     if forced:
         what = "decayed"
     done = [x for x in seg_names(run) if os.path.exists(os.path.join(run, x, "SEG_OK"))]
-    msg = (f"t={info['t_end']:g} E_turb/E_turb(t={T_REF:g}) {info.get('decay_ratio', np.nan):.3e} "
+    en = "E_nz" if rules else "E_turb"
+    msg = (f"t={info['t_end']:g} {en}/{en}(t={T_REF:g}) {info.get('decay_ratio', np.nan):.3e} "
            f"slope200 {info.get('decay_slope', np.nan):.3e} max dBx {info.get('decay_dbx_max', np.nan):.3f}"
            + (f" slope500 {info['trend_slope']:.3e} +- {info['trend_sigma']:.3e}" if "trend_slope" in info else "")
            + (f" decayed condition holds but fossil hold not passed (streamer; not decayed at "
               f"t={info['t_hold']})" if info.get("fossil_hold") and not info.get("hold_ok") else "")
            + (f" decaying at this check only (previous check t={info['t_prev_check']}: "
-              f"{info['decaying_prev'] or 'none'}): needs two consecutive" if info.get("decaying_pending") else ""))
+              f"{info['decaying_prev'] or 'none'}): needs two consecutive" if info.get("decaying_pending") else "")
+           + late_text(info))
     with open(os.path.join(run, "assess.log"), "a") as fh:
         fh.write(f"{datetime.datetime.now().isoformat(timespec='seconds')} check-decay {what or 'none'} {msg}"
                  f"{' (TEST: forced)' if forced else ''}\n")
@@ -702,7 +865,7 @@ def check_decay(a):
         return
     reason = f"{done[-1]} {what} t={info['t_end']:g}" + (f" rate={info['rate']:.4e}" if "rate" in info and
                                                           not forced else "") + (hold_text(info) if not forced else "") \
-        + (" (TEST: forced)" if forced else "")
+        + (" rule=late" if info.get("rule") == "late" and not forced else "") + (" (TEST: forced)" if forced else "")
     with open(os.path.join(run, "EARLY_STOP.tmp"), "w") as fh:
         fh.write(reason + "\n")
     os.replace(os.path.join(run, "EARLY_STOP.tmp"), os.path.join(run, "EARLY_STOP"))
@@ -710,7 +873,63 @@ def check_decay(a):
     sys.exit(20)
 
 
-def outcome(run, cfg, verdict, t_s=None, extra=None):
+def _three_phase(tb, y):
+    """least squares of y(t) = y0 (t < ta), y0 - s1 (t - ta) (ta..tc), then - s2 (t - tc) more; grid search over the
+    breaks ta >= tb[4], tc >= ta + 3 blocks (runs/review/pilot_1e4/decay.py). One break (constant, then collapse: tc = ta)
+    is taken instead if the second does not pay (BIC): without a slow decline ta would be arbitrary. Returns (ta, tc) or
+    None."""
+    best = one = None
+    for i in range(4, len(tb) - 6):
+        for j in range(i + 3, len(tb) - 3):
+            A = np.stack([np.ones_like(tb), -np.clip(tb - tb[i], 0, tb[j] - tb[i]), -np.clip(tb - tb[j], 0, None)], 1)
+            p = np.linalg.lstsq(A, y, rcond=None)[0]
+            x = float(np.sum((y - A @ p) ** 2))
+            if best is None or x < best[0]:
+                best = (x, float(tb[i]), float(tb[j]))
+    if best is None:
+        return None
+    for c in np.arange(tb[4], tb[-3], (tb[1] - tb[0]) / 10):       # finer than the blocks: the collapse is steep
+        A = np.stack([np.ones_like(tb), -np.clip(tb - c, 0, None)], 1)
+        x = float(np.sum((y - A @ np.linalg.lstsq(A, y, rcond=None)[0]) ** 2))
+        if one is None or x < one[0]:
+            one = (x, float(c), float(c))
+    n, tiny = len(tb), 1e-12 * float(np.sum((y - y.mean()) ** 2)) + 1e-300
+    return (one if n * np.log((one[0] + tiny) / (best[0] + tiny)) < 2 * np.log(n) else best)[1:]
+
+
+def transient(sr, t_decay, R=None):
+    """
+    the plateau a decayed run left, for outcome.transient: fit of a constant, slow decline and collapse (_three_phase) to ln of
+    the TRANSIENT_BLOCK means of Q/Q_MHD from t_min = 500 to the first block below q_frac x the largest block (at most
+    to t_decay); the plateau is the first phase, [t_min, decline_from]. Returns dict(level = round(<max_y dBx>), dbx_max
+    = [mean, error], Q_over_QMHD = [mean, error] (zr.mean_and_error, 0.1 grid), window, decline_from, collapse_from,
+    definition); level None and a reason if the run died too early for a fit.
+    """
+    import two_state as ts
+    import zpinch_runtools as zr
+    R = R or DECAY_RULES
+    t0, q, b, w0 = np.asarray(sr["t0d"]), np.asarray(sr["q"]), TRANSIENT_BLOCK, R["t_min"]
+    out = dict(level=None, definition=f"first phase of a three-phase (or, by BIC, two-phase) fit of ln({b:g}-R/vA means of Q/Q_MHD) from t = {w0:g} to "
+                                      f"the first block below {R['q_frac']:g} x the largest")
+    e = np.arange(w0, t_decay + 1e-6, b)
+    if len(e) < 2:
+        return dict(out, reason=f"decayed before {w0 + b:g}")
+    i = np.searchsorted(t0, e)
+    qb = np.array([q[x:y].mean() if y > x else np.nan for x, y in zip(i[:-1], i[1:])])
+    tb = 0.5 * (e[:-1] + e[1:])
+    low = np.flatnonzero(~(qb >= R["q_frac"] * np.nanmax(qb)) | ~(qb > 0))
+    n = int(low[0]) if low.size else len(qb)
+    f = _three_phase(tb[:n], np.log(qb[:n])) if n >= 11 else None
+    if f is None:
+        return dict(out, reason=f"only {n} blocks before the collapse: no plateau fitted")
+    tg = np.arange(w0, f[0] + 1e-9, ts.DT)
+    mq, eq, _, _ = zr.mean_and_error(np.interp(tg, t0, q))
+    md, ed, _, _ = zr.mean_and_error(np.interp(tg, sr["t"], sr["dbx"]))
+    return dict(out, level=int(round(md)), dbx_max=[md, ed], Q_over_QMHD=[mq, eq], window=[float(w0), f[0]],
+                decline_from=f[0], collapse_from=f[1])
+
+
+def outcome(run, cfg, verdict, t_s=None, extra=None, decay=None, sr=None):
     """
     the "outcome" entry of point.json at FINAL (runs with an "ic" entry only): verdict, t_decay (+ rate),
     <Q/Q_MHD> +- error and <max_y dBx> +- error (zpinch_runtools.mean_and_error on the 0.1 grid), n =
@@ -724,17 +943,23 @@ def outcome(run, cfg, verdict, t_s=None, extra=None):
     t_also_decayed (the earlier record where the decayed condition also held)}; streamer_trend (no rule uses it) =
     slope and block-bootstrap sigma (log_trend) of ln |dBx_ky1|^2 (line_y coefficient) and its mean, over the
     statistics window ("stat") and over [max(t_end - DECAYING_WIN, T_REF), t_end] ("last").
+    Verdict "decayed" (2026-12-18): n = None (no level: not a point with n = 0) and no frac_near_n; Q_over_QMHD and dbx_max are
+    those of the dead end state (last DECAYING_WIN); transient = the plateau it left (transient()); decay_rule ("ratio" |
+    "late"), decay_rules (the values used). decay = dict(t, info, rules, version): the decay found by recheck-decay,
+    instead of the EARLY_STOP file. sr: subcrit_series of the run, if already read.
     """
     _imports()
     import two_state as ts
     import zpinch_runtools as zr
-    sr = subcrit_series(run, cfg)
+    sr = subcrit_series(run, cfg) if sr is None else sr
     t_end = float(sr["t"][-1])
     out = dict(verdict=verdict, t_end=t_end, e_turb0=sr["e_turb0"], t_ref=T_REF, e_turb_ref=sr["e_turb_ref"],
                e_turb_end=float(sr["E_turb"][-1]), dbx_end=float(sr["dbx"][-1]))
     out["fossil_streamer"] = bool(verdict == "decayed" and out["dbx_end"] >= DBX_MAX)
     if verdict in ("decayed", "decaying"):
         es = open(os.path.join(run, "EARLY_STOP")).read() if os.path.exists(os.path.join(run, "EARLY_STOP")) else ""
+        if decay:
+            es = f"decayed t={decay['t']:.10g}" + hold_text(decay["info"]) + f" rule={decay['info']['rule']}"
         tok = dict(x.split("=", 1) for x in es.split() if "=" in x)
         out["t_decay"] = float(tok["t"]) if "t" in tok else t_end
         if "rate" in tok:
@@ -742,6 +967,11 @@ def outcome(run, cfg, verdict, t_s=None, extra=None):
         if verdict == "decayed":
             out["fossil_hold"] = dict(hold=FOSSIL_HOLD, applied="fossil_hold" in tok,
                                       t_also_decayed=float(tok["also_decayed_at"]) if "also_decayed_at" in tok else None)
+            sub = cfg.get("subcrit") or {}
+            rules, ver = (decay["rules"], decay["version"]) if decay else (sub.get("decay"), sub.get("rules"))
+            out["decay_rule"] = tok.get("rule", "ratio")
+            out["decay_rules"] = dict(rules, version=ver) if rules else None
+            out["transient"] = transient(sr, out["t_decay"], rules)
         w0 = max(min(T_REF, t_end), t_end - DECAYING_WIN)
     else:
         w0 = t_s if t_s is not None else max(cfg.get("subcrit", {}).get("t_stat_min", 0.0), t_end - DECAYING_WIN)
@@ -754,6 +984,9 @@ def outcome(run, cfg, verdict, t_s=None, extra=None):
         n = int(round(md))
         out.update(Q_over_QMHD=[mq, eq], dbx_max=[md, ed], n=n,
                    frac_near_n=float(np.mean(np.abs(dg - n) < STREAMER_TOL)))
+    if verdict == "decayed":
+        out["n"] = None
+        out.pop("frac_near_n", None)
     w = sr["t"] >= max(min(T_REF, t_end), t_end - DECAYING_WIN) - 1e-9
     slope, sig = log_trend(sr["t"][w], sr["E_turb"][w])
     out["trend500"] = dict(slope=slope, sigma=sig, dbx_mean=float(sr["dbx"][w].mean()),
@@ -807,10 +1040,11 @@ def assess(a):
     t_end = float(t[-1])
     t_min = sub["t_stat_min"] if sub else 0.0
     if sub:                                # a decay trend is never extended: FINAL with outcome decayed / decaying
-        what, dinfo = decay_verdict_checked(subcrit_series(run, cfg), check_times(run))
+        what, dinfo = decay_verdict_checked(subcrit_series(run, cfg), check_times(run), sub.get("decay"))
         if what:
             reason = f"{done[-1]} {what} t={dinfo['t_end']:g}" + (f" rate={dinfo['rate']:.4e}" if "rate" in dinfo
-                                                                   else "") + hold_text(dinfo)
+                                                                   else "") + hold_text(dinfo) \
+                + (" rule=late" if dinfo.get("rule") == "late" else "")
             if getattr(a, "apply", False):
                 with open(os.path.join(run, "EARLY_STOP.tmp"), "w") as fh:
                     fh.write(reason + " (assess)\n")
@@ -860,6 +1094,73 @@ def assess(a):
     return _verdict(a, run, cfg, "FINAL", None, f"{cfg['run_id']}: t_sat {t_sat:.1f}, stats from {t_s:g} to {t_end:.0f}; "
                     f"{info}; FINAL" + (f" (cap t_s + {T_STAT_MAX:g} reached; open: {'; '.join(reasons)})" if reasons else "")
                     + (f" (outcome {oc['verdict']})" if oc else ""), oc)
+
+
+def _decayed_text(rid, oc):
+    tr = oc.get("transient") or {}
+    return (f"{rid}: decayed at t = {oc['t_decay']:g} (rule {oc['decay_rule']}), n none, Q/Q_MHD {oc['Q_over_QMHD'][0]:.1e}; "
+            + (f"transient plateau: level {tr['level']}, <max_y dBx> {tr['dbx_max'][0]:.2f} +- {tr['dbx_max'][1]:.2f}, Q/Q_MHD "
+               f"{tr['Q_over_QMHD'][0]:.3f} +- {tr['Q_over_QMHD'][1]:.3f}, t = {tr['window'][0]:g}-{tr['window'][1]:g}"
+               if tr.get("level") is not None else f"no transient plateau ({tr.get('reason')})"))
+
+
+def recheck_decay(a):
+    """
+    campaign.py recheck-decay RUN [RUN ...] [--apply]: today's "decayed" rules (DECAY_RULES) on FINAL subcritical runs, at
+    every check they had (end of each validated segment). If a rule holds at some check, the outcome is rewritten as
+    that of a decayed run (outcome(): t_decay = the first such check, n none, transient plateau); the old outcome and FINAL
+    text go into point.json history (action "recheck-decay", date, old and new rules version), FINAL gets the new text (the
+    old file is kept as FINAL.recheck-<time>), assess.log a line. No data are touched, and the run's frozen statistics rules stay.
+    Dry run unless --apply. All runs are checked before any is changed; refused: not subcritical, not FINAL, claimed by a
+    worker, EARLY_STOP (its outcome was decided by a rule while it ran). Already "decayed": nothing to do.
+    """
+    import datetime
+    runs = list(dict.fromkeys(os.path.abspath(r) for r in [a.run, a.line, *a.more] if r))
+    tag, todo = "" if a.apply else "DRY RUN: ", []
+    for run in runs:
+        cfg = json.load(open(os.path.join(run, "point.json")))
+        rid, oc = cfg["run_id"], cfg.get("outcome") or {}
+        if cfg.get("mode") != "subcrit":
+            raise SystemExit(f"{rid}: recheck-decay is for subcritical runs only; nothing changed")
+        if not os.path.exists(os.path.join(run, "FINAL")) or not oc or "claimed" in _queue_entries(os.path.dirname(run), rid):
+            raise SystemExit(f"{rid}: not FINAL with an outcome (or claimed by a worker): nothing changed")
+        if oc["verdict"] == "decayed":
+            print(f"{tag}{rid}: outcome already 'decayed' (t_decay {oc.get('t_decay'):g}): nothing to do")
+            continue
+        if os.path.exists(os.path.join(run, "EARLY_STOP")):
+            raise SystemExit(f"{rid}: EARLY_STOP present (outcome '{oc['verdict']}'): nothing changed")
+        sr = subcrit_series(run, cfg)
+        i, info = first_decayed(sr, check_times(run), DECAY_RULES)
+        if i is None:
+            print(f"{tag}{rid}: not decayed at any of its {len(check_times(run))} checks (outcome '{oc['verdict']}' kept; last check:"
+                  f"{late_text(info)})")
+            continue
+        new = outcome(run, cfg, "decayed", decay=dict(t=info["t_end"], info=info, rules=DECAY_RULES, version=SUBCRIT_RULES),
+                      sr=sr)
+        print(f"{tag}{_decayed_text(rid, new)}\n   check:{late_text(info) or ' ratio rule'}; old outcome '{oc['verdict']}' (n "
+              f"{oc.get('n')}) -> point.json history")
+        if cfg.get("line"):
+            print(f"   note: member of line {cfg['line']}: the line file is not changed")
+        todo.append((run, cfg, new))
+    if not a.apply:
+        return
+    for run, cfg, new in todo:
+        now = datetime.datetime.now().isoformat(timespec="seconds")
+        fin = os.path.join(run, "FINAL")
+        old = open(fin).read().strip()
+        cfg2 = dict(cfg, outcome=new)
+        cfg2["history"] = (cfg.get("history") or []) + [dict(
+            action="recheck-decay", date=now, rules_from=(cfg.get("subcrit") or {}).get("rules"), rules_to=SUBCRIT_RULES,
+            decay_rules=dict(DECAY_RULES), t_decay=new["t_decay"], outcome=cfg["outcome"], final=old)]
+        shutil.copyfile(fin, os.path.join(run, f"FINAL.recheck-{now.replace(':', '')}"))
+        write_point(run, cfg2)
+        msg = f"{_decayed_text(cfg['run_id'], new)}; FINAL (outcome decayed; recheck-decay {now} under {SUBCRIT_RULES})"
+        with open(fin + ".tmp", "w") as fh:
+            fh.write(msg + "\n")
+        os.replace(fin + ".tmp", fin)
+        with open(os.path.join(run, "assess.log"), "a") as fh:
+            fh.write(f"{now} {msg}\n")
+        print(f"applied: {cfg['run_id']}")
 
 
 def stationarity_summary(res):
@@ -1103,6 +1404,8 @@ def _reopen_plan(run, a, k):
     if es is not None and not a.force:
         kind = "decay" if (" decayed " in f" {es} " or " decaying " in f" {es} ") else "runaway / other"
         raise Refused(f"{rid}: EARLY_STOP ({es}; {kind}): not reopened (use --force to reopen anyway)")
+    if es is None and oc.get("verdict") in ("decayed", "decaying") and not a.force:       # relabelled by recheck-decay
+        raise Refused(f"{rid}: outcome '{oc['verdict']}' (t_decay {oc.get('t_decay')}): not reopened (use --force to reopen anyway)")
     if not done:
         raise Refused(f"{rid}: no validated segment: not reopened")
     tail = segs[segs.index(done[-1]) + 1:]          # after the last validated segment: only never-started ones allowed
@@ -1125,7 +1428,7 @@ def _reopen_plan(run, a, k):
                  t_end_before=_last_nominal(done), t_state=t_state, t_end_target=T, cap_before=cap0, cap=cap, rank=rank,
                  subcrit_before=cfg.get("subcrit"), outcome=cfg.get("outcome"),
                  final=open(os.path.join(run, "FINAL")).read().strip(), early_stop=es,
-                 queue_archived=[f"{d}/{e}" for d, e in qold], forced=bool(es is not None))
+                 queue_archived=[f"{d}/{e}" for d, e in qold], forced=bool(es is not None or oc.get("verdict") in ("decayed", "decaying")))
     msg = (f"{rid}: reopen from {done[-1]} (state t = {t_state:.4f}) to t_end {T:g}, cap {cap:g}, under {SUBCRIT_RULES}: "
            + (f"add {len(new)} segments {new[0]}..{new[-1]}" if new else "no segment added (T <= current end: the "
               "chain's assess decides at once)")
@@ -1306,14 +1609,17 @@ def _line_make_point(root, L, kb, donor_run, role):
     ns = argparse.Namespace(run=os.path.join(root, rid), point=None, kP=L["kP"], kb=kb, tier=o["tier"], run_id=rid,
                             grid=o["grid"], nu_perp=o["nu_perp"], nu_z=o["nu_z"], seg=o["seg"], cadence=o["cadence"],
                             t_end=o["t_end"], auto_extend=True, ic="continuation", donor=donor_run, scale=None,
-                            mode="subcrit", t_stat_min=o["t_stat_min"], line=L["line"], enqueue=True, rank=0)
+                            mode="subcrit", t_stat_min=o["t_stat_min"], line=L["line"], enqueue=True, rank=0,
+                            cap=o.get("cap"))
     make(ns)
     L["history"].append(dict(run_id=rid, kb=kb, role=role, donor=os.path.basename(donor_run), verdict=None))
     return rid
 
 
 def line_make(a):
-    """ROOT/lines/LINE.json (ordered kappa_beta list, status per point) + the first point's chain and todo entry."""
+    """ROOT/lines/LINE.json (ordered kappa_beta list, status per point) + the first point's chain and todo entry. The list
+    is followed in the order given, up or down in kappa_beta; every member starts from the last validated state its donor
+    has when the member is made (for a FINAL donor: its final state)."""
     import datetime
     root = os.path.abspath(a.run)
     if os.path.exists(line_path(root, a.line)):
@@ -1325,11 +1631,20 @@ def line_make(a):
     if abs(dp["kP"] - a.kP) > 1e-9:
         raise SystemExit(f"donor kP {dp['kP']} != line kP {a.kP}")
     kbs = [float(x) for x in a.kb_list.split(",")]
+    if a.dry_run:
+        rid = f"{a.line}-B{kb_label(kbs[0])}-{a.tier}"
+        q = _queue_entries(root, rid)
+        print(f"DRY RUN: would write {line_path(root, a.line)}: points kb {kbs}, bisection depth {a.bisect_depth}; first member:")
+        if os.path.exists(os.path.join(root, rid)) or q:
+            raise SystemExit(f"{rid} already exists ({q or 'folder'}): line-make would refuse")
+        ns = argparse.Namespace(**dict(vars(a), run=os.path.join(root, rid), run_id=rid, kb=kbs[0], point=None, ic="continuation",
+                                       donor=donor, mode="subcrit", scale=None, auto_extend=True, enqueue=True, rank=0))
+        return make(ns)
     os.makedirs(os.path.join(root, "lines"), exist_ok=True)
     L = dict(line=a.line, kP=a.kP, created=datetime.datetime.now().isoformat(timespec="seconds"),
              donor=dict(run=donor, run_id=dp["run_id"], kb=dp["kb"]),
              make=dict(tier=a.tier, grid=a.grid, nu_perp=a.nu_perp, nu_z=a.nu_z, seg=a.seg, cadence=a.cadence,
-                       t_end=a.t_end, t_stat_min=a.t_stat_min),
+                       t_end=a.t_end, t_stat_min=a.t_stat_min, cap=a.cap),
              points=[dict(kb=kb, label=kb_label(kb), run_id=None, status="pending") for kb in kbs],
              phase="scan", last_saturated=dict(run=donor, run_id=dp["run_id"], kb=dp["kb"]),
              bisect=dict(depth=a.bisect_depth, level=0, bracket=None, edge=None), status="active", history=[])
@@ -1428,7 +1743,7 @@ def line_advance(a):
             b = L["bisect"]
             if b["level"] >= b["depth"]:
                 L["status"] = "done"
-                b["edge"] = f"kappa_beta in ({b['bracket'][1]:.6g}, {b['bracket'][0]:.6g}) " \
+                b["edge"] = f"kappa_beta in ({min(b['bracket']):.6g}, {max(b['bracket']):.6g}) " \
                             f"[{b['bracket_runs'][1]} decayed/decaying, {b['bracket_runs'][0]} saturated]"
             else:
                 kb_mid = float(np.sqrt(b["bracket"][0] * b["bracket"][1]))
@@ -1666,10 +1981,10 @@ def lanes(a):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("what", choices=["points", "plan", "make", "extend", "assess", "lanes", "check-decay",
-                                     "line-make", "line-advance", "e-ref", "workers", "reopen"])
+                                     "line-make", "line-advance", "e-ref", "workers", "reopen", "recheck-decay"])
     ap.add_argument("run", nargs="?", help="RUN folder, or ROOT for lanes / workers / line-make / line-advance")
     ap.add_argument("line", nargs="?", default=None, help="line-make / line-advance: line name, e.g. L04")
-    ap.add_argument("more", nargs="*", help="reopen: further RUN folders (checked together, one disk check)")
+    ap.add_argument("more", nargs="*", help="reopen, recheck-decay: further RUN folders (checked together)")
     ap.add_argument("--speed", default=os.path.join(HERE, "speed.txt"))
     ap.add_argument("--point", default=None)
     ap.add_argument("--kP", type=float)
@@ -1682,7 +1997,8 @@ def main():
     ap.add_argument("--seg", type=float, default=SEG)
     ap.add_argument("--cadence", default="production", choices=list(CADENCE))
     ap.add_argument("--t-end", default="auto")
-    ap.add_argument("--apply", action="store_true", help="assess: apply the verdict (extend in place / write FINAL)")
+    ap.add_argument("--apply", action="store_true", help="assess: apply the verdict (extend in place / write "
+                    "FINAL); recheck-decay: write the new outcomes (default: dry run)")
     ap.add_argument("--auto-extend", action="store_true", help="make: chain applies the extension rule itself")
     ap.add_argument("--only", default="", help="lanes: comma list of run_id prefixes")
     ap.add_argument("--workers", default="h200:5,a100:3,rtx:3", help="lanes: worker folders per GPU type")
@@ -1690,6 +2006,8 @@ def main():
     ap.add_argument("--ic", default=None, choices=["kick", "kick+streamer", "continuation", "scaled"])
     ap.add_argument("--kick-energy", type=float, default=None, help="kick box energy E (E_ref: campaign.py e-ref RUN)")
     ap.add_argument("--kick-seed", type=int, default=SEED)
+    ap.add_argument("--kick-nz", type=int, default=None, help="draw the kick's field on this nz (<= the run's) and zero-pad it "
+                    "in k_z: --kick-nz 256 on T2 starts from the field of the T1 kick with the same seed")
     ap.add_argument("--kick-kperp-max", type=float, default=KICK["kperp_max"])
     ap.add_argument("--kick-kz-max", type=float, default=KICK["kz_max"])
     ap.add_argument("--kick-partition", default=None, help="four fractions uperp,bperp,dbpar,upar")
@@ -1703,22 +2021,27 @@ def main():
     ap.add_argument("--kb-list", default=None, help="line-make: comma list of kappa_beta, in line order")
     ap.add_argument("--bisect-depth", type=int, default=BISECT_DEPTH)
     ap.add_argument("--camp", default=None, help="workers: campaign.py for the workers and their chains")
-    ap.add_argument("--dry-run", action="store_true", help="reopen: print what would be done, change nothing")
+    ap.add_argument("--dry-run", action="store_true", help="reopen, make, line-make: print what would be done, "
+                    "change nothing")
     ap.add_argument("--force", action="store_true", help="reopen: also a run whose EARLY_STOP is a decay / runaway, "
                     "and also when the disk check refuses")
-    ap.add_argument("--cap", type=float, default=None, help="reopen: end of the automatic extensions (default "
-                    f"{SUBCRIT_STAT['cap']:g}); without --t-end: one extension step beyond the current end")
+    ap.add_argument("--cap", type=float, default=None, help="reopen, make --mode subcrit, line-make: end of the automatic extensions (default "
+                    f"{SUBCRIT_STAT['cap']:g}); reopen without --t-end: one extension step beyond the current end")
     ap.add_argument("--queue-rank", type=int, default=None, help="reopen: NN of the todo entry (claim order; several "
                     "runs: NN, NN+1, ... in the order given; default: the rank of its archived done entry)")
     a = ap.parse_args()
-    if a.more and a.what != "reopen":
+    if a.more and a.what not in ("reopen", "recheck-decay"):
         ap.error(f"unrecognized arguments: {' '.join(a.more)}")
-    if a.cap is not None and a.what != "reopen":
-        ap.error("--cap is an option of reopen")
+    if a.cap is not None and a.what not in ("reopen", "make", "line-make"):
+        ap.error("--cap is an option of reopen, make and line-make")
+    if a.dry_run and a.what not in ("reopen", "make", "line-make", "recheck-decay"):
+        ap.error("--dry-run is an option of reopen, make and line-make (recheck-decay: the default)")
+    if a.dry_run and a.apply:
+        ap.error("--dry-run and --apply exclude each other")
     if a.what in ("make", "extend", "assess", "plan", "lanes", "check-decay", "line-make", "line-advance", "e-ref",
-                  "reopen"):
+                  "reopen", "recheck-decay"):
         {"make": make, "extend": extend, "assess": assess, "plan": plan, "lanes": lanes, "check-decay": check_decay,
-         "line-make": line_make, "line-advance": line_advance, "e-ref": e_ref, "reopen": reopen}[a.what](a)
+         "line-make": line_make, "line-advance": line_advance, "e-ref": e_ref, "reopen": reopen, "recheck-decay": recheck_decay}[a.what](a)
         return
     if a.what == "workers":
         cmds = workers(a)
