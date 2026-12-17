@@ -1,0 +1,17 @@
+DRY RUN: K-P04B03-E03-T1: decayed at t = 6100 (rule late), n none, Q/Q_MHD 9.7e-07; transient plateau: level 1, <max_y dBx> 1.28 +- 0.02, Q/Q_MHD 0.161 +- 0.002, t = 500-2175
+   check: late: Q/peak 1.53e-03 E_nz/peak 4.99e-03 max dBx 0.163; old outcome 'saturated' (n 0) -> point.json history
+DRY RUN: K-P04B05-E1-T2: decayed at t = 4400 (rule late), n none, Q/Q_MHD 3.5e-08; transient plateau: level 1, <max_y dBx> 1.01 +- 0.05, Q/Q_MHD 0.119 +- 0.004, t = 500-1325
+   check: late: Q/peak 3.57e-03 E_nz/peak 6.26e-03 max dBx 0.109; old outcome 'not settled (cap)' (n 0) -> point.json history
+DRY RUN: would make /mnt/users/clarkew/flucs_work/runs/subcrit_pilot/K-P04B05-E1p-T1: kP 0.8000 kb 0.2000 T1 grid 256x128x256, 50 segments to t_end 5000, cap 5000, rules stationarity-3 (2026-12-18), ic kick
+   kick: E 238.429, seed 257, k_perp <= 3, |k_z| <= 2, drawn on nz = 256 and zero-padded to nz = 256
+   disk to the cap: +0.77 GiB (outputs 0.70, final state, donor copy); would be enqueued: todo/T1/01_K-P04B05-E1p-T1
+DRY RUN: would make /mnt/users/clarkew/flucs_work/runs/subcrit_pilot/K-P04B05-E1p-T2: kP 0.8000 kb 0.2000 T2 grid 256x128x512, 50 segments to t_end 5000, cap 5000, rules stationarity-3 (2026-12-18), ic kick
+   kick: E 238.429, seed 257, k_perp <= 3, |k_z| <= 2, drawn on nz = 256 and zero-padded to nz = 512
+   disk to the cap: +0.99 GiB (outputs 0.84, final state, donor copy); would be enqueued: todo/T2/02_K-P04B05-E1p-T2
+DRY RUN: would make /mnt/users/clarkew/flucs_work/runs/subcrit_pilot/C-P04B05-1P-T2: kP 0.8000 kb 0.2000 T2 grid 256x128x512, 50 segments to t_end 5000, cap 5000, rules stationarity-3 (2026-12-18), ic continuation
+   donor K-P04B05-E1-T1: /mnt/users/clarkew/flucs_work/runs/subcrit_pilot/K-P04B05-E1-T1/t10000/state.nc, t = 10000.1786, kb 0.2 -> 0.2, grid (256, 128, 256) -> (256, 128, 512) (common modes copied, the others zero); donor FINAL
+   disk to the cap: +1.24 GiB (outputs 0.84, final state, donor copy); would be enqueued: todo/T2/01_C-P04B05-1P-T2
+DRY RUN: would write /mnt/users/clarkew/flucs_work/runs/subcrit_pilot/lines/U04.json: points kb [0.282842712474619], bisection depth 0; first member:
+DRY RUN: would make /mnt/users/clarkew/flucs_work/runs/subcrit_pilot/U04-B06-T1: kP 0.8000 kb 0.2828 T1 grid 256x128x256, 100 segments to t_end 10000, cap 10000, rules stationarity-3 (2026-12-18), ic continuation, line U04
+   donor L04-B05-T1: /mnt/users/clarkew/flucs_work/runs/subcrit_pilot/L04-B05-T1/t10000/state.nc, t = 10000.1490, kb 0.2 -> 0.282843; donor FINAL
+   disk to the cap: +1.73 GiB (outputs 1.40, final state, donor copy); would be enqueued: todo/T1/00_U04-B06-T1

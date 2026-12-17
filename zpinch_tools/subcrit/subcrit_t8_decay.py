@@ -284,22 +284,28 @@ def part_f(R, work):
     open(os.path.join(old, "f_analyse.py"), "wb").write(txt.stdout)
     new = os.path.join(REPO, "zpinch_tools", "stage4a", "f_analyse.py")
 
-    def fa(script, run, tag):
-        out = os.path.join(work, "f_out", tag)
-        os.makedirs(out)
-        p = subprocess.run([sc.VENV_PY, "-W", "ignore", script, run, out, "--t0", "auto"], capture_output=True, text=True, env=dict(
+    def fa(script, src):
+        """(rc, RUN/analysis.txt, stderr) on a copy of src: f_analyse.py writes into the run folder."""
+        run = os.path.join(work, "F", os.path.basename(src))
+        if not os.path.exists(run):
+            copy_run(src, os.path.join(work, "F"))
+        out = os.path.join(run, "analysis.txt")
+        if os.path.exists(out):
+            os.remove(out)
+        p = subprocess.run([sc.VENV_PY, "-W", "ignore", script, run], capture_output=True, text=True, env=dict(
             os.environ, PYTHONPATH=os.path.join(RUNS, "tools"), PYTHONDONTWRITEBYTECODE="1"))
-        return p.returncode, p.stdout.replace(out, "OUT"), p.stderr
-    run = copy_run(os.path.join(PILOT, "K-P04B05-E1-T1"), os.path.join(work, "F"))
-    rc, o, e = fa(new, run, "pilot_new")
-    rc0, o0, _ = fa(os.path.join(old, "f_analyse.py"), run, "pilot_old")
+        return p.returncode, open(out).read() if p.returncode == 0 else "", p.stderr
+    before = {r: sorted(os.listdir(os.path.join(PROD, r))) for r in ("P04B09-T2-k8", "P09B02-T1-k8")}
+    rc, o, e = fa(new, os.path.join(PILOT, "K-P04B05-E1-T1"))
+    rc0, o0, _ = fa(os.path.join(old, "f_analyse.py"), os.path.join(PILOT, "K-P04B05-E1-T1"))
     h, h0 = ([x for x in z.splitlines() if x.startswith("segments")] for z in (o, o0))
     R.check("F copy of a pilot run: all 100 segments, to t = 10000 (before: 99, to 9900)", rc == 0 and h and "100/100" in h[0] and
             "-10000.1" in h[0] and rc0 == 0 and "99/99" in h0[0], f"{h} / {h0} {e[-200:] if rc else ''}")
-    for rid in ("P04B09-T2-k8", "P09B02-T1-k8"):
-        a, b = fa(new, os.path.join(PROD, rid), rid + "_new"), fa(os.path.join(old, "f_analyse.py"), os.path.join(PROD, rid), rid + "_old")
+    for rid in before:
+        a, b = fa(new, os.path.join(PROD, rid)), fa(os.path.join(old, "f_analyse.py"), os.path.join(PROD, rid))
         R.check(f"F prod4 {rid}: output byte-identical", a[0] == b[0] == 0 and a[1] == b[1] and len(a[1]) > 200, f"{len(a[1])} characters"
                 + (a[2][-200:] if a[0] else ""))
+    R.check("F nothing written into the prod4 runs", before == {r: sorted(os.listdir(os.path.join(PROD, r))) for r in before})
 
 
 def part_g(R, root, work):

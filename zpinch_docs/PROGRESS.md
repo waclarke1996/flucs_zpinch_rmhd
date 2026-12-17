@@ -940,3 +940,29 @@ NEXT (Will): review/merge; decide on DECAYING_MIN_RATE and E_ref; sync runs/stag
 - f_analyse.py globs t???? and skips t10000 silently (not fixed: campaign side).
 - For Will: quota; the decay rule; relabel the two decayed runs; extensions L04-B03 +2000 (1.4 GPU-h H200) and K-P04B03-E1-T1 +4000
   (3.0) suggested, B06 / B01 / B00 +4000 optional (10.8 together), B07 as it is.
+
+## Fixes after the pilot: rules stationarity-3, padded kick; round 2 prepared (2026-12-17), flucs branch pilot-fixes (off pilot-1e4 394e958)
+- Task tasks/pilot_fixes_and_round2_task.md. Commits 24e57dd (code, tests, docs) + the commit of this entry (plan). Not pushed, merged,
+  deployed or synced; nothing submitted, reopened or relabelled; live runs/stage4a, runs/tools, pilot and prod4 runs not changed.
+- 1.1 Decay (campaign.DECAY_RULES, frozen in point.json subcrit.decay): "decayed" reads E_turb - E_xline; late-decay test (|Q| and E_nz
+  300-means < 1e-2 of their largest so far, max dBx < 0.5, else fossil hold). 2171 checks of 14 pilot + 52 prod4 runs: fires only in
+  K-P04B03-E03-T1 (6100) and K-P04B05-E1-T2 (4400); closest others Q 0.016 (P09B02), E_nz 0.20 (P04B09-T2). Outcome: n none, transient plateau.
+- 1.2 Drift guard |change| > 50 % of the window mean; floors Q 1e-4, dBx 0.05; warning if all three MSER points at the cap. Of the 14 pilot runs
+  only K-P04B03-E03-T1 changes its verdict. Runs frozen under -1 / -2 keep their rules.
+- 1.3 recheck-decay (dry run by default): the two runs get the report's plateaus exactly (0.161, 1.28, 500-2175; 0.119, 1.01, 500-1325).
+  A relabelled run is not reopened without --force.
+- 1.4 f_analyse.py reads t10000. It writes RUN/analysis.txt: test only on copies.
+- 1.5 [init] kick_nz (make --kick-nz 256): the T2 kick = the T1 kick bit for bit; default unchanged bit for bit; CPU kicks = the t = 0 records of
+  K-P04B05-E1-T1 / -T2 (Q(0) 0.2435 / -0.1824: different realisations, as reported). T1 -> T2 restart: existing code, tested with the real
+  t = 1e4 state. CPU only: the kick_nz path has not run on a GPU.
+- 1.6 Upward lines already start from the donor's last validated state; changed: edge text order, --cap / --dry-run for make and line-make
+  (without --cap a 5000 run is extended to 1e4 and further).
+- 1.7 Stage A: decayed runs had n = 0 points: now n empty, transient_* columns, A8 n/a, crosses on the lower edge of C1-C4.
+- Suite runs/subcrit_rules_test/suite_24e57dd: selftest 24/0, test 3 0 F, test 5 (prod4 byte-identical) 10/0, test 6 64/0, test 7 23/0, test 8 47/3:
+  the 3 were a wrong call in the test (part F), fixed, rerun t8F.txt 0 F; stationarity 20/0, synthetic 73/0, mirror and alignment 0 F.
+  test_regression not run (needs the deployed tools).
+- Round 2 (runs/review/round2/: round2_commands.txt, round2_cost.txt, dry_*.txt, rehearsal.txt): 8 runs, 54.3 GPU-h H200, +6.3 GiB
+  (du 136.1 -> 142.4 of 150 GiB), makespan 18.0 h with h200:3, a100:1. Commands rehearsed end to end in an isolated HOME: sync changes
+  nothing, both reopens fit.
+- For Will: the T1 half of the padded pair (K-P04B05-E1p-T1, 4.9 GPU-h) repeats K-P04B05-E1-T1. Deletable (1.5 GB, written after the du above):
+  runs/subcrit_rules_test/{pilot_fixes,suite_24e57dd,round2_rehearsal}.

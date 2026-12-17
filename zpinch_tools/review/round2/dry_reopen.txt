@@ -1,0 +1,16 @@
+DRY RUN: K-P04B03-E1-T1: reopen from t10000 (state t = 10000.3046) to t_end 14000, cap 14000, under stationarity-3 (2026-12-18): add 40 segments t10100..t14000; outcome 'not settled (cap)' and FINAL -> point.json history; queue done/03_K-P04B03-E1-T1 -> queue/history/; enqueue todo/T1/02_K-P04B03-E1-T1
+   current data (t10000) under the new rules: not settled (memory: window 4800 = 5.7 tau_int (tau 843) < 20 tau; Q drift z 4.3, +29%)
+DRY RUN: L04-B01-T1: reopen from t10000 (state t = 10000.3964) to t_end 14000, cap 14000, under stationarity-3 (2026-12-18): add 40 segments t10100..t14000; outcome 'not settled (cap)' and FINAL -> point.json history; queue done/12_L04-B01-T1 -> queue/history/; enqueue todo/T1/03_L04-B01-T1
+   current data (t10000) under the new rules: not settled (memory: window 6450 = 8.6 tau_int (tau 754) < 20 tau)
+DRY RUN: L04-B00-T1: reopen from t10000 (state t = 10000.4743) to t_end 14000, cap 14000, under stationarity-3 (2026-12-18): add 40 segments t10100..t14000; outcome 'not settled (cap)' and FINAL -> point.json history; queue done/14_L04-B00-T1 -> queue/history/; enqueue todo/T1/04_L04-B00-T1
+   current data (t10000) under the new rules: not settled (memory: window 5600 = 6.4 tau_int (tau 870) < 20 tau; Q drift z -5.1, -12%)
+   disk: K-P04B03-E1-T1 to its cap 14000: +0.56 GB (15.1 MB per 100 R/vA, measured)
+   disk: L04-B01-T1 to its cap 14000: +0.56 GB (15.1 MB per 100 R/vA, measured)
+   disk: L04-B00-T1 to its cap 14000: +0.56 GB (15.1 MB per 100 R/vA, measured)
+   disk: measuring the home folder with du (limit 900 s) ...
+   disk: used 136.1 + these 3 run(s) to their cap 1.7 + 0 already queued 0.0 = 137.8 of 150 GB (GB = GiB, as du -h); left 12.24, reserve 5: fits
+DRY RUN: L04-B03-T1: reopen from t10000 (state t = 10000.2459) to t_end 12000, cap 12000, under stationarity-3 (2026-12-18): add 20 segments t10100..t12000; outcome 'not settled (cap)' and FINAL -> point.json history; queue done/04_L04-B03-T1 -> queue/history/; enqueue todo/T1/05_L04-B03-T1
+   current data (t10000) under the new rules: not settled (memory: window 8800 = 18.6 tau_int (tau 472) < 20 tau)
+   disk: L04-B03-T1 to its cap 12000: +0.28 GB (15.1 MB per 100 R/vA, measured)
+   disk: measuring the home folder with du (limit 900 s) ...
+   disk: used 136.1 + these 1 run(s) to their cap 0.3 + 0 already queued 0.0 = 136.4 of 150 GB (GB = GiB, as du -h); left 13.65, reserve 5: fits

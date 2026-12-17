@@ -1,0 +1,27 @@
+# FLUCS ms/step (median over segments): T1 h200 11.2, T1 a100 23.8, T2 h200 26.4, T2 a100 57.0
+# overhead s per segment: T1 32 + 0.00 x (number of segments), T2 47 + 0.00 x (number of segments)
+# steps per 100 R/vA: K-P04B05-E1-T1 0-5000 28548, 9000-10000 31916; K-P04B05-E1-T2 500-1300 (alive) 21151, 0-5000 16183
+#   L04-B05-T1 (1P, kb 0.2) 9000-10000 32242; L04-B06-T1 (2P, kb 0.28) 9000-10000 56073, 0-10000 55240
+run                tier   from     to steps/100 |  h H200  h A100 |   GiB | steps from
+L04-B03-T1         T1    10000  12000     19912 |     1.4     2.8 |  0.28 | its last 1000
+K-P04B03-E1-T1     T1    10000  14000     19359 |     2.8     5.5 |  0.56 | its last 1000
+L04-B01-T1         T1    10000  14000     12652 |     1.9     3.7 |  0.56 | its last 1000
+L04-B00-T1         T1    10000  14000     11242 |     1.8     3.3 |  0.56 | its last 1000
+K-P04B05-E1p-T1    T1        0   5000     28548 |     4.9     9.9 |  0.77 | K-P04B05-E1-T1 0-5000
+K-P04B05-E1p-T2    T2        0   5000     28548 |    11.1    23.3 |  0.99 | K-P04B05-E1-T1 0-5000 (stays alive; less if it dies)
+C-P04B05-1P-T2     T2        0   5000     31916 |    12.4    25.9 |  1.07 | K-P04B05-E1-T1 9000-10000
+U04-B06-T1         T1        0  10000     55240 |    18.0    37.4 |  1.55 | L04-B06-T1 0-10000 (2P; at 1P fewer)
+TOTAL                                          |    54.3   111.8 |  6.33 |
+# longest first: C-P04B05-1P-T2 K-P04B05-E1p-T2 U04-B06-T1 K-P04B05-E1p-T1 K-P04B03-E1-T1 L04-B01-T1 L04-B00-T1 L04-B03-T1
+#   makespan 18.0 h (h200:3,a100:1, H200 workers start first)
+#     h200-2: U04-B06-T1 0.0-18.0
+#     h200-1: K-P04B05-E1p-T2 0.0-11.1, L04-B01-T1 11.1-13.1, L04-B03-T1 13.1-14.5
+#     h200-0: C-P04B05-1P-T2 0.0-12.4, L04-B00-T1 12.4-14.1
+#     a100-0: K-P04B05-E1p-T1 0.0-9.9, K-P04B03-E1-T1 9.9-15.4
+# best order: C-P04B05-1P-T2 K-P04B05-E1p-T2 U04-B06-T1 K-P04B05-E1p-T1 K-P04B03-E1-T1 L04-B01-T1 L04-B00-T1 L04-B03-T1
+#   makespan 18.0 h (h200:3,a100:1, H200 workers start first)
+#     h200-2: U04-B06-T1 0.0-18.0
+#     h200-1: K-P04B05-E1p-T2 0.0-11.1, L04-B01-T1 11.1-13.1, L04-B03-T1 13.1-14.5
+#     h200-0: C-P04B05-1P-T2 0.0-12.4, L04-B00-T1 12.4-14.1
+#     a100-0: K-P04B05-E1p-T1 0.0-9.9, K-P04B03-E1-T1 9.9-15.4
+# disk: used now 136.1 + round 2 6.3 = 142.4 of 150 GiB; left 7.6 (reserve 5)
