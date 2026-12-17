@@ -383,7 +383,20 @@ def campaign_figures(rows, lines, out, stamp, pdf=False):
     kps = sorted({r["kP"] for r in rows})
     nc = min(4, len(kps))
     nr = int(np.ceil(len(kps) / nc))
-    byid = {r["run_id"]: r for r in rows}
+    # decayed runs have no level, no Q and no meaningful window statistics: crosses on the lower edge of each panel (at
+    # their kappa_beta, or <max_y dBx> in C3), never points; still listed in every figure's csv (column verdict)
+    dead = [r for r in rows if r.get("verdict") == "decayed"]
+    rows_all, rows = rows, [r for r in rows if r.get("verdict") != "decayed"]
+    byid = {r["run_id"]: r for r in rows}       # C1 arrows of a line end at its last live member
+
+    def mark_dead(a, sel, xkey="kb", lab=True):
+        s = [r for r in sel if r.get(xkey) is not None]
+        for fill in (True, False):
+            x = [r[xkey] for r in s if _filled(r) == fill]
+            if x:
+                a.plot(x, [0.03] * len(x), "X" if fill else "x", color=INK, ms=6, mew=1.2, ls="none", clip_on=False,
+                       transform=a.get_xaxis_transform(), label="decayed" if lab else None, zorder=5)
+                lab = False
 
     def panels():
         fig, ax = plt.subplots(nr, nc, figsize=(3.4 * nc, 2.9 * nr), squeeze=False)
@@ -407,13 +420,15 @@ def campaign_figures(rows, lines, out, stamp, pdf=False):
 
     # C1: <max_y dBx> and n vs kb
     fig, ax = panels()
-    cols = {k: [r.get(k) for r in rows] for k in ("run_id", "origin", "tier", "kP", "kb", "dbx_max", "dbx_max_err", "n")}
+    cols = {k: [r.get(k) for r in rows_all] for k in ("run_id", "origin", "tier", "kP", "kb", "dbx_max", "dbx_max_err", "n",
+                                                      "verdict", "t_decay", "transient_level", "transient_dbx_max")}
     for i, kp in enumerate(kps):
         a = ax.flat[i]
         sel = [r for r in rows if r["kP"] == kp]
         scatter_by_origin(a, sel, "dbx_max", "dbx_max_err", lab=(i == 0))
         a.plot([r["kb"] for r in sel], [r["n"] for r in sel], "_", color=INK, ms=9, mew=1.2,
                label="n" if i == 0 else None)
+        mark_dead(a, [r for r in dead if r["kP"] == kp], lab=(i == 0))
         for ln, ids in lines.items():
             pts = [byid[r] for r in ids if r in byid and byid[r]["kP"] == kp and byid[r].get("dbx_max") is not None]
             for p, q in zip(pts[:-1], pts[1:]):
@@ -431,7 +446,8 @@ def campaign_figures(rows, lines, out, stamp, pdf=False):
 
     # C2: <Q/Q_MHD> vs kb coloured by n
     fig, ax = panels()
-    cols = {k: [r.get(k) for r in rows] for k in ("run_id", "origin", "tier", "kP", "kb", "Q", "Q_err", "n")}
+    cols = {k: [r.get(k) for r in rows_all] for k in ("run_id", "origin", "tier", "kP", "kb", "Q", "Q_err", "n", "verdict",
+                                                      "t_decay", "transient_level", "transient_Q")}
     ns = sorted({r["n"] for r in rows if r.get("n") is not None})
     for i, kp in enumerate(kps):
         a = ax.flat[i]
@@ -442,6 +458,7 @@ def campaign_figures(rows, lines, out, stamp, pdf=False):
                     a.errorbar([r["kb"] for r in s], [r["Q"] for r in s], yerr=[r["Q_err"] or 0 for r in s], fmt="o",
                                color=C[min(n, 7)], mfc=C[min(n, 7)] if fill else "none", ms=5, lw=0.8, capsize=2,
                                label=f"n = {n}" if (i == 0 and fill) else None)
+        mark_dead(a, [r for r in dead if r["kP"] == kp], lab=(i == 0))
         a.set_xscale("log")
         a.set_yscale("log")
         a.set_title(f"kappa_P = {kp:g}", fontsize=8)
@@ -453,8 +470,8 @@ def campaign_figures(rows, lines, out, stamp, pdf=False):
 
     # C3: <Q/Q_MHD> vs <max_y dBx>
     fig, a = plt.subplots(1, 1, figsize=(6, 4.2))
-    cols = {k: [r.get(k) for r in rows] for k in ("run_id", "origin", "tier", "kP", "kb", "dbx_max", "dbx_max_err", "Q",
-                                                  "Q_err")}
+    cols = {k: [r.get(k) for r in rows_all] for k in ("run_id", "origin", "tier", "kP", "kb", "dbx_max", "dbx_max_err", "Q",
+                                                      "Q_err", "verdict")}
     for org, (mk, col) in ORIGIN_MARK.items():
         labelled = False
         for fill in (True, False):
@@ -466,6 +483,7 @@ def campaign_figures(rows, lines, out, stamp, pdf=False):
                            lw=0.8, capsize=2, label=None if labelled else org)
                 labelled = True
     a.set_yscale("log")
+    mark_dead(a, dead, "dbx_max")
     a.set_xlabel("<max_y dB_x>")
     a.set_ylabel("<Q/Q_MHD>")
     a.legend(*_tier_legend(a), loc="best")
@@ -474,7 +492,7 @@ def campaign_figures(rows, lines, out, stamp, pdf=False):
 
     # C4: ky = 2 tau_int and rms residual vs kb
     fig, ax = plt.subplots(1, 2, figsize=(10, 3.8))
-    cols = {k: [r.get(k) for r in rows] for k in ("run_id", "origin", "tier", "kP", "kb", "tau2", "resid")}
+    cols = {k: [r.get(k) for r in rows_all] for k in ("run_id", "origin", "tier", "kP", "kb", "tau2", "resid", "verdict")}
     from matplotlib.colors import LinearSegmentedColormap, LogNorm
     cm = LinearSegmentedColormap.from_list("blue", ["#84b9f3", "#257de0", "#0e3d7e"])     # sequential: kappa_P
     norm = LogNorm(min(kps), max(kps)) if len(kps) > 1 else None
@@ -497,6 +515,7 @@ def campaign_figures(rows, lines, out, stamp, pdf=False):
             if norm is not None and j == 1:
                 fig.colorbar(ScalarMappable(norm=norm, cmap=cm), ax=ax[j], label="kappa_P")
         ax[j].set_xscale("log")
+        mark_dead(ax[j], dead, lab=(j == 0))
         ax[j].set_xlabel("kappa_beta")
         ax[j].set_ylabel(lab_)
     leg = ax[0].legend(*_tier_legend(ax[0]), loc="best", title="marker: origin; colour: kappa_P", title_fontsize=7)

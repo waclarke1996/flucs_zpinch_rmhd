@@ -32,6 +32,9 @@ kz_max = 2.0
 partition = [0.25, 0.25, 0.25, 0.25]
 streamer_amp = 0.0
 streamer_upar_ratio = 0.0
+# kick_nz > 0: draw the kick on this nz (<= dimensions.nz) and zero-pad it in kz
+# (T1 and T2 runs from the same field); 0: on the run's own grid
+kick_nz = 0
 # for method = "curvy3d_snapshot": curvy3d .nc file and snapshot index
 file = ""
 index = 0

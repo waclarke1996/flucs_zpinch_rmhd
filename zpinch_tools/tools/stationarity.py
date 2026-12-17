@@ -22,6 +22,11 @@ Rules (RULES; every number below is a key there):
     drift_Q     halves of the window (zpinch_runtools.drift_z on the 0.1 grid, tau-corrected errors): |z| <= 3 or
                 |relative change| <= 10 %;
     drift_dbx   the same for max_y dBx: |z| <= 3 or |change of the half means| <= 0.05;
+    guard       (both drift tests, "stationarity-3") also fail if |change of the half means| > drift_rel_max (0.5) x
+                |window mean|, whatever z: a decay inside the window inflates the error of the first half, so z alone can
+                pass (K-P04B03-E03-T1: Q fell by 1e4, z = -1.2). Not applied where the |window mean| is below a floor
+                (a ratio of noise): drift_floor_q = 1e-4 in Q/Q_MHD (quiet runs with steady energy have 1e-7..1e-5),
+                drift_floor_dbx = 0.05 in max_y dBx (a tenth of the streamer threshold campaign.DBX_MAX);
     switches    running median of max_y dBx over `block` (records; centred; computed on the whole series, then cut
                 to the window); a switch = a leg of more than `switch_level` (0.75) of that median between turning
                 points (zig-zag count), counted only if the median stays more than switch_level away from the last
@@ -31,11 +36,13 @@ Rules (RULES; every number below is a key there):
                 or a transition: left to the drift tests.
                 ("stationarity-1": switch_level 0.5, no dwell / hold, 1 leg enough: stationary noise could count.)
   Extension (campaign.py): + ext (2000 R/vA) while a test fails, up to cap (3e4) -> "not settled (cap)".
+  Warning, no failure (res["warnings"]; appended to why()): all three MSER points at their cap (half the series): the
+  transient may be longer than the window start says.
   Reported, no rule: MSER points (and whether each hit its cap), quarter means of Q and max_y dBx with errors, shape
   trend = halves change (drift_z) of |c_1(B)|^2 and of |c_3(B)| / |c_1(B)|.
 Rules frozen into a run (point.json subcrit.params) are passed as `rules`: the run is judged by them, not by RULES
 (full_rules: a frozen "stationarity-1" set, without min_dwell / turn_hold / min_legs, keeps its own switch
-test).
+test; a frozen "stationarity-1" or "-2" set, without drift_rel_max, has no drift guard).
 Run as a script: synthetic self-tests (python stationarity.py --selftest).
 """
 import os
@@ -43,21 +50,24 @@ import sys
 
 import numpy as np
 
-RULES_VERSION = "stationarity-2 (2026-12-15)"
+RULES_VERSION = "stationarity-3 (2026-12-18)"
 RULES = dict(t_init=1.0e4, block=50.0, min_window=3000.0, n_tau=20.0, drift_z=3.0, drift_rel_q=0.10,
-             drift_abs_dbx=0.05, switch_level=0.75, min_dwell=100.0, turn_hold=50.0, min_legs=2, min_switches=10,
+             drift_abs_dbx=0.05, drift_rel_max=0.5, drift_floor_q=1e-4, drift_floor_dbx=0.05, switch_level=0.75, min_dwell=100.0, turn_hold=50.0, min_legs=2, min_switches=10,
              ext=2000.0, cap=3.0e4)
-RULES_1 = dict(RULES, switch_level=0.5, min_dwell=0.0, turn_hold=0.0, min_legs=1)  # "stationarity-1 (2026-12-14)"
+RULES_2 = dict(RULES, drift_rel_max=None)                                            # "stationarity-2 (2026-12-15)"
+RULES_1 = dict(RULES_2, switch_level=0.5, min_dwell=0.0, turn_hold=0.0, min_legs=1)  # "stationarity-1 (2026-12-14)"
 DT = 0.1                      # statistics grid (= two_state.DT, the outcome / assess grid)
 LOG_FLOOR = 1e-6              # ln |c_1|^2 floored at LOG_FLOOR x median (|c_1| passing near 0 would dominate MSER)
 
 
 def full_rules(rules=None):
-    """RULES with the given values on top. A complete frozen set written before min_dwell / turn_hold / min_legs existed
-    ("stationarity-1": it has switch_level and min_switches but not these keys) gets that version's values for them,
-    never today's."""
+    """RULES with the given values on top. A complete frozen set (it has switch_level and min_switches) written before
+    some keys existed gets its own version's values for them, never today's: without min_dwell / turn_hold / min_legs
+    "stationarity-1", without drift_rel_max "stationarity-2" (no drift guard: None)."""
     rules = dict(rules or {})
-    base = RULES_1 if {"switch_level", "min_switches"} <= set(rules) and "min_dwell" not in rules else RULES
+    base = RULES
+    if {"switch_level", "min_switches"} <= set(rules):
+        base = RULES_1 if "min_dwell" not in rules else RULES_2 if "drift_rel_max" not in rules else RULES
     return dict(base, **rules)
 
 
@@ -178,7 +188,9 @@ def halves(x):
 
 def drift_tests(sr, w0, w1, rules=None):
     """the halves tests on the 0.1 grid of [w0, w1]: Q (|z| <= drift_z or |rel| <= drift_rel_q) and max_y dBx
-    (|z| <= drift_z or |change| <= drift_abs_dbx). zpinch_runtools.drift_z (tau-corrected errors of the half means)."""
+    (|z| <= drift_z or |change| <= drift_abs_dbx). zpinch_runtools.drift_z (tau-corrected errors of the half means).
+    Guard (drift_rel_max, None = off): rel_mean = (second - first half mean) / |window mean| must not exceed it in
+    magnitude, unless |window mean| < drift_floor_q / drift_floor_dbx (guard = "ok" | "failed" | "skipped" | "off")."""
     R = full_rules(rules)
     zr = _zr()
     tg = grid(w0, w1)
@@ -190,8 +202,20 @@ def drift_tests(sr, w0, w1, rules=None):
     q1, q2 = halves(qg) if len(qg) > 1 else (np.nan, np.nan)
     pq = bool(np.isfinite(zq) and (abs(zq) <= R["drift_z"] or abs(rq) <= R["drift_rel_q"]))
     pd = bool(np.isfinite(zd) and (abs(zd) <= R["drift_z"] or abs(d2 - d1) <= R["drift_abs_dbx"]))
-    return dict(drift_Q=dict(z=zq, rel=rq, half_means=[q1, q2], ok=pq),
-                drift_dbx=dict(z=zd, change=d2 - d1, half_means=[d1, d2], ok=pd))
+
+    def guard(x, change, floor):
+        m = abs(float(np.mean(x))) if len(x) else np.nan
+        rm = change / m if m > 0 else np.nan
+        if R["drift_rel_max"] is None:
+            return rm, "off"
+        if not m >= floor:
+            return rm, "skipped"
+        return rm, "ok" if abs(rm) <= R["drift_rel_max"] else "failed"
+    mq, gq = guard(qg, q2 - q1, R["drift_floor_q"])
+    md, gd = guard(dg, d2 - d1, R["drift_floor_dbx"])
+    return dict(drift_Q=dict(z=zq, rel=rq, half_means=[q1, q2], rel_mean=mq, guard=gq, ok=pq and gq != "failed"),
+                drift_dbx=dict(z=zd, change=d2 - d1, half_means=[d1, d2], rel_mean=md, guard=gd,
+                               ok=pd and gd != "failed"))
 
 
 def running_median(t, x, block=None):
@@ -325,7 +349,7 @@ def assess_subcrit(sr, t_stat_min, rules=None, rules_version=None):
     the window and the "settled" verdict of a subcritical run (module docstring). rules: the run's frozen rules
     (point.json subcrit.params) with rules_version their name (subcrit.rules); default the module's RULES. Returns
     dict(settled, window [t_w, t_end], length, failing [test names], tests {length, memory, drift_Q, drift_dbx,
-    switches}, mser {Q, dbx, ln_c1sq: [time, capped]}, quarters {Q, dbx}, shape, rules, rules_version).
+    switches}, warnings [text], mser {Q, dbx, ln_c1sq: [time, capped]}, quarters {Q, dbx}, shape, rules, rules_version).
     """
     R = full_rules(rules)
     t_end = float(min(np.asarray(sr["t0d"])[-1], np.asarray(sr["t"])[-1]))
@@ -337,7 +361,9 @@ def assess_subcrit(sr, t_stat_min, rules=None, rules_version=None):
     tests.update(drift_tests(sr, tw, t_end, R))
     tests["switches"] = switch_count(sr["t"], sr["dbx"], tw, t_end, R)
     failing = [k for k, v in tests.items() if not v["ok"]]
-    return dict(settled=not failing, window=[tw, t_end], length=L, failing=failing, tests=tests,
+    warn = [f"all three MSER points at their cap ({', '.join(f'{v[0]:.0f}' for v in pts.values())})"] \
+        if all(v[1] for v in pts.values()) else []
+    return dict(settled=not failing, window=[tw, t_end], length=L, failing=failing, tests=tests, warnings=warn,
                 mser={k: [v[0], v[1]] for k, v in pts.items()},
                 quarters=dict(Q=quarter_means(sr["t0d"], sr["q"], tw, t_end),
                               dbx=quarter_means(sr["t"], sr["dbx"], tw, t_end)),
@@ -346,11 +372,16 @@ def assess_subcrit(sr, t_stat_min, rules=None, rules_version=None):
 
 
 def why(res):
-    """one line: 'settled' or 'not settled (test: numbers; ...)'."""
+    """one line: 'settled' or 'not settled (test: numbers; ...)', + ' [warning: ...]'."""
+    warn = f" [warning: {'; '.join(res['warnings'])}]" if res.get("warnings") else ""
     if res["settled"]:
-        return "settled"
+        return "settled" + warn
     T = res["tests"]
     txt = []
+
+    def over(v):
+        return f" (|change| {abs(v['rel_mean']):.0%} of the mean > {res['rules']['drift_rel_max']:.0%})" \
+            if v.get("guard") == "failed" else ""
     for k in res["failing"]:
         v = T[k]
         if k == "length":
@@ -360,12 +391,12 @@ def why(res):
                        f"{res['rules']['n_tau']:g} tau" if np.isfinite(v["tau"]) else "memory: tau_int undefined (ACF "
                        "has no zero in the window)")
         elif k == "drift_Q":
-            txt.append(f"Q drift z {v['z']:.1f}, {v['rel']:+.0%}")
+            txt.append(f"Q drift z {v['z']:.1f}, {v['rel']:+.0%}" + over(v))
         elif k == "drift_dbx":
-            txt.append(f"max_y dBx drift z {v['z']:.1f}, change {v['change']:+.3f}")
+            txt.append(f"max_y dBx drift z {v['z']:.1f}, change {v['change']:+.3f}" + over(v))
         elif k == "switches":
             txt.append(f"intermittent, {v['switches']} switches < {res['rules']['min_switches']}")
-    return "not settled (" + "; ".join(txt) + ")"
+    return "not settled (" + "; ".join(txt) + ")" + warn
 
 
 def _jsonable(x):
@@ -501,6 +532,43 @@ def switch_tests(nseed=100):
     return out
 
 
+def guard_tests():
+    """the drift guard and the MSER warning on constructed series (noise-free levels, so every number is known)."""
+    t = np.arange(0.0, 10000.5, 0.5)
+    rng = np.random.default_rng(11)
+    noise = 1.0 + 0.02 * rng.normal(size=len(t))
+
+    def sr(q, dbx):
+        return dict(t0d=t, q=q * noise, t=t, dbx=dbx * noise, dbx1sq=(0.5 * dbx * noise) ** 2)
+    out = []
+    # collapse inside the first half: Q = 1e-2 for the first 5 % of the window, then 1e-7 (the pilot case)
+    q = np.where(t < 5250.0, 1e-2, 1e-7)
+    d = np.where(t < 5250.0, 0.6, 0.1)
+    for rules, want in ((None, "failed"), (RULES_2, "off")):
+        T = drift_tests(sr(q, d), 5000.0, 10000.0, rules)
+        g = T["drift_Q"]
+        out.append((f"guard: Q collapse inside the window, {'stationarity-3' if rules is None else 'stationarity-2'}: {want}",
+                    g["guard"] == want and (g["ok"] is False or rules is RULES_2), f"z {g['z']:.1f} rel_mean {g['rel_mean']:.2f} ok {g['ok']}"))
+    # 29 % change (largest of the live pilot runs) with a z that passes: the guard does not act; 60 % fails
+    for ch, want in ((0.29, "ok"), (0.60, "failed")):
+        q = np.where(t < 5000.0, 1.0 - ch / 2, 1.0 + ch / 2)
+        g = drift_tests(sr(q, 2.0 * q), 0.0, 10000.0)
+        out.append((f"guard: change {ch:.0%} of the mean: {want}", g["drift_Q"]["guard"] == want and
+                    g["drift_dbx"]["guard"] == want, f"{g['drift_Q']['rel_mean']:.2f} {g['drift_dbx']['rel_mean']:.2f}"))
+    # below the floors: not applied
+    q = np.where(t < 5000.0, 1.8e-5, 2e-6)
+    g = drift_tests(sr(q, np.where(t < 5000.0, 0.04, 0.01)), 0.0, 10000.0)
+    out.append(("guard: skipped below the floors (Q 1e-5, dBx 0.025)", g["drift_Q"]["guard"] == g["drift_dbx"]["guard"]
+                == "skipped", f"{g['drift_Q']['rel_mean']:.2f} {g['drift_dbx']['rel_mean']:.2f}"))
+    # all three MSER points at their cap: a steady decay over the whole run -> warning, not a failure of its own
+    e = np.exp(-t / 1500.0)
+    r = assess_subcrit(sr(e, 2.0 * e), 300.0)
+    out.append(("warning: all three MSER points at their cap", len(r["warnings"]) == 1 and "warning" in why(r) and
+                not any("mser" in k for k in r["failing"]), why(r)))
+    out.append(("no warning on a plateau", not assess_subcrit(synth("plateau", seed=4), 300.0)["warnings"], ""))
+    return out
+
+
 def selftest():
     res, ok = [], True
 
@@ -551,6 +619,11 @@ def selftest():
     old = {k: v for k, v in RULES_1.items() if k not in ("min_dwell", "turn_hold", "min_legs")}
     chk("a frozen stationarity-1 set keeps its own switch test", full_rules(old) == RULES_1 and
         full_rules(dict(block=50.0)) == RULES and full_rules(None) == RULES)
+    old = {k: v for k, v in RULES_2.items() if k != "drift_rel_max" and not k.startswith("drift_floor")}
+    chk("a frozen stationarity-2 set has no drift guard", full_rules(old) == RULES_2 and
+        full_rules(dict(old, drift_rel_max=0.5))["drift_rel_max"] == 0.5)
+    for x in guard_tests():
+        chk(*x)
     print("\n".join(res))
     print(f"stationarity selftest: {sum(x.startswith('PASS') for x in res)} PASS {sum(x.startswith('FAIL') for x in res)} FAIL")
     return ok

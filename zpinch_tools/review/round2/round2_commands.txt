@@ -1,0 +1,48 @@
+# Round 2 of runs/subcrit_pilot (tasks/pilot_fixes_and_round2_task.md Part 2). For Will, after the review of branch pilot-fixes; step by step.
+W=~/flucs_work; F=$W/flucs; PY=$W/.venv/bin/python; C=$W/runs/stage4a/campaign.py; P=$W/runs/subcrit_pilot; O=$W/runs/review/round2
+
+# 1. merge and push (pilot-fixes contains pilot-1e4)
+git -C $F push mine pilot-1e4 pilot-fixes
+git -C $F checkout zpinch && git -C $F merge --no-ff pilot-fixes -m "Merge pilot-fixes" && git -C $F push mine zpinch
+
+# 2. deploy the tracked copies (BEFORE any sync.sh); chain_run.sh is unchanged, copied for safety
+cp $F/zpinch_tools/stage4a/{campaign.py,chain_run.sh,f_analyse.py} $W/runs/stage4a/
+cp $F/zpinch_tools/tools/stationarity.py $W/runs/tools/
+$PY $W/runs/tools/stationarity.py --selftest | tail -1         # 24 PASS 0 FAIL
+
+# 3. sync (must change nothing)
+bash $F/zpinch_tools/sync.sh && git -C $F status --short -uno  # "0 refused/missing", then no files listed
+
+# 4. relabel the two decayed runs: dry run, then for real
+$PY $C recheck-decay $P/K-P04B03-E03-T1 $P/K-P04B05-E1-T2      # decayed at 6100 and 4400
+$PY $C recheck-decay $P/K-P04B03-E03-T1 $P/K-P04B05-E1-T2 --apply
+
+# 5. new runs: dry runs first (add --dry-run), then the same without it
+K="--kP 0.8 --kb 0.2 --mode subcrit --auto-extend --enqueue --t-end 5000 --cap 5000"
+new() {
+  $PY $C line-make $P U04 --kP 0.8 --donor $P/L04-B05-T1 --kb-list 0.282842712474619 --tier T1 --cap 10000 --bisect-depth 0 "$@"
+  $PY $C make $P/C-P04B05-1P-T2 --tier T2 $K --ic continuation --donor $P/K-P04B05-E1-T1 --rank 1 "$@"
+  $PY $C make $P/K-P04B05-E1p-T2 --tier T2 $K --ic kick --kick-energy 238.4293 --kick-nz 256 --rank 2 "$@"
+  # the T1 half repeats K-P04B05-E1-T1 (same field bit for bit, already at t = 1e4): drop this line to save 4.9 GPU-h
+  $PY $C make $P/K-P04B05-E1p-T1 --tier T1 $K --ic kick --kick-energy 238.4293 --kick-nz 256 --rank 1 "$@"
+}
+export DISK_QUOTA_GB=150
+ext() {
+  $PY $C reopen $P/K-P04B03-E1-T1 $P/L04-B01-T1 $P/L04-B00-T1 --t-end 14000 --cap 14000 --queue-rank 2 "$@"
+  $PY $C reopen $P/L04-B03-T1 --t-end 12000 --cap 12000 --queue-rank 5 "$@"
+}
+new --dry-run; ext --dry-run                                   # ~8 min (du twice, ~4 min each); both reopens must end in "fits"
+
+# 6. for real: the new runs first, so that the disk checks of the reopens count them up to their caps
+new; ext                                                       # the last "disk:" line = the total of round 2; must end in "fits"
+ls $P/queue/todo/T1 $P/queue/todo/T2                           # 00_U04-B06 01_E1p-T1 02_K-P04B03-E1 03_L04-B01 04_L04-B00 05_L04-B03; 01_C-..1P 02_E1p-T2
+
+# 7. workers: the three H200 first; the A100 only when they have claimed their runs
+$PY $C workers $P --workers h200:3,a100:1 | tee $O/workers.txt
+grep -- '--gpu h200' $O/workers.txt | bash
+ls $P/queue/claimed                                            # wait for: C-P04B05-1P-T2, K-P04B05-E1p-T2, U04-B06-T1
+grep -- '--gpu a100' $O/workers.txt | bash
+
+# 8. progress; first time: the padded kick and the two restarts in the run logs
+$PY $W/subcrit_status.py $P; $W/queue.sh status
+grep -h "Kick:\|Modifying restart\|Restart state" $P/{K-P04B05-E1p-T1,K-P04B05-E1p-T2,C-P04B05-1P-T2,U04-B06-T1}/t0100/run.log

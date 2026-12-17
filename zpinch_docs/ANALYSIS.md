@@ -68,10 +68,15 @@ runs/analysis/<campaign>/_campaign/
                             a8_rules, a8_rules_source, a8_window0/1, a8_failing, a8_tau, a8_n_tau, drift z / change, switches, MSER points)
     flux_table_stageA.csv   prod4-type runs: make_flux_table.py's columns (Q_tot = Q/Q_MHD x Q_MHD, Q_MHD = (2 kb kP)^1.5;
                             window = the assess window, not make_flux_table's MSER window) + two-state columns
+                            runs with outcome "decayed": n, frac_near_n, a8_settled empty, a8_verdict "n/a: decayed at t = ...";
+                            t_decay, decay_rule, transient_level / _dbx_max / _Q / _t0 / _t1 = the plateau they left
+                            (Q, dbx_max and all window numbers are those of the dead end state)
     figs/C1_dbx_vs_kb       <max_y dB_x> (+- error) and n vs kappa_beta per kappa_P; marker = origin (line / kick E1 /
                             kick E0.3 / prod4); arrows along each line (ROOT/lines/*.json order, donor first);
                             in C1-C4 T1 markers filled, T2 open (legend entries "T1 (filled)", "T2 (open)")
     figs/C2_Q_vs_kb_by_n, C3_Q_vs_dbx, C4_memory_residual_vs_kb (k_y = 2 tau_int and rms residual; colour = kappa_P)
+    Decayed runs are crosses on the lower edge of C1-C4 (legend "decayed"; T1 filled, T2 thin), never n = 0 points; the
+    arrows of C1 leave them out; they are in every figure's csv (column verdict).
     Figures also show runs of other analysed campaigns at the same kappa_P (e.g. prod4 P04 in subcrit_pilot's C1).
 runs/analysis/_regression/  f_analyse references (symlinked copies of prod4 runs + analysis.txt), regression.txt
 ```
@@ -130,7 +135,7 @@ Footer stamp of every figure: run id, window, flucs git of the run, analysis git
 | A7 | for \|c_k(B)\|², k = 1..4, native 1d records in the window: ρ(s) of the mean-subtracted series (FFT, biased, as zr); τ_1/e (linear interpolation), τ_int = ∫₀^{T*} ρ ds (trapezoid), T* = first zero of ρ; `short_window` if T_window < 20 τ_int | `stationarity.memory_times` (single implementation, also used by the subcritical rules) |
 | A8 | subcritical runs: `stationarity.assess_subcrit` on all the run's records (§4a): window, settled / not settled with the failing tests, MSER points, τ_int (Q, \|c_1\|²), window / τ_int, halves drift z of Q and max_y B, switches, quarter means ± errors of Q and max_y B (A8 window and statistics window), shape trend; prod4: "n/a" | campaign.py subcritical assess (same function) |
 
-## 4a. A8: subcritical stationarity rules (`runs/tools/stationarity.py`, RULES_VERSION "stationarity-2 (2026-12-15)")
+## 4a. A8: subcritical stationarity rules (`runs/tools/stationarity.py`, RULES_VERSION "stationarity-3 (2026-12-18)")
 
 Agreed with Will 2026-12-14; the same function decides the subcritical campaign's extensions (RUNNING_FLUCS.md §9a).
 Series: Q/Q_MHD (0d), max_y B and \|c_1(B)\|² (1d). Window [t_w, t_end]: t_w = the latest of t_stat_min and the MSER
@@ -142,6 +147,9 @@ estimator; undefined fails); halves (`zr.drift_z` on the 0.1 grid) Q: \|z\| ≤ 
 turning points, counted only if the median stays > 0.75 from the last turning point for ≥ 100 R/v_A (`min_dwell`; a turning
 point's level = the furthest one held ≥ 50 R/v_A, `turn_hold`); ≥ 2 legs = intermittent, then ≥ 10 needed; a single leg is
 a drift or a transition (drift tests). Faster swings are not switches. ("stationarity-1": > 0.5, no dwell, 1 leg enough.)
+Drift guard ("stationarity-3"): both drift tests also fail if \|change of the half means\| > 0.5 × \|window mean\|, whatever z (a
+decay inside the window inflates the error of its first half); skipped where the mean is below 1e-4 (Q/Q_MHD) or 0.05 (max_y B).
+Warning without failure (A8 `warnings`): all three MSER points at their cap. Runs frozen under "-1" / "-2" have no guard.
 Rules used: the ones frozen into the run (point.json `subcrit.params`, named `subcrit.rules`), else the module's defaults;
 numbers.json A8 `rules_version`, `rules` (all values) and `rules_source`, README.txt and summary.csv (a8_rules,
 a8_rules_source) say which. Reported only: quarter means, shape trend (halves z of

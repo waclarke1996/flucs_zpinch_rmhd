@@ -174,6 +174,11 @@ Solver (ZPinchFourier):
   equal ENERGY per mode in each field (|Phi_k|, |Psi_k| ~ 1/k_perp, |dBpar_k|, |upar_k| flat); k_y = 0 plane exactly
   Hermitian; each field rescaled to partition[i] x E (energy-diagnostic E: w = 2 for k_y > 0, c = 1 + 1/kb on dBpar).
   Streamer seed (added on top): Psi(k_y = 1) = A/2 (dBx = -d_y Psibar = A sin y), upar(k_y = 1) = -i R A/2 (upar = R dBx).
+- `kick_nz = N` (default 0 = the run's nz; 2026-12-18): the kick is drawn, symmetrised and normalised on the grid with
+  nz = N <= nz (same nx, ny) and zero-padded in k_z. The phases are drawn in the grid's shape, so without it T1 and T2 kicks
+  with one seed are different realisations; with `kick_nz = 256` the T2 kick is bit for bit the T1 kick. `make --kick-nz 256`.
+- A restart on another grid copies the common modes and zeroes the others: a T2 continuation of a T1 donor is the T1 state
+  zero-padded in k_z (`make --tier T2 --ic continuation --donor <T1 run>`; test 7).
 - Every restart logs the per-field energies of the state as read (after mode copy onto the new grid):
   "Restart state: E parts ..." or "Restart scale_fields = [...]: E parts ... -> ...".
 Campaign (zpinch_tools/stage4a/campaign.py; all new behaviour keyed on point.json "ic" / "mode": "subcrit" / "line"):
@@ -239,12 +244,34 @@ $PY $C workers ROOT --workers h200:2,a100:1 [--camp PATH]    # worker folders; p
   subcrit_kick_budget.py (copies in zpinch_tools/subcrit/); outputs in runs/subcrit_test/, runs/subcrit_speed*/,
   full suite (one job, commit hash in every result) in runs/subcrit_suite_<hash>/.
 
-## 9a. Subcritical rules "stationarity-2" (2026-12-15; flucs branch subcrit-rules; tasks/stageA_fixes_and_subcrit_rules_task.md, subcrit_rules_fix2_task.md)
+## 9a. Subcritical rules "stationarity-3" (2026-12-18; flucs branch pilot-fixes; tasks/stageA_fixes_and_subcrit_rules_task.md, subcrit_rules_fix2_task.md, pilot_fixes_and_round2_task.md)
+"stationarity-3" = "stationarity-2" (2026-12-15, the pilot to 1e4) + new decay rules + a drift guard:
+- **Decay** (campaign.DECAY_RULES, frozen in point.json `subcrit.decay`; runs without that entry keep the §9 rules), with
+  E_nz = E_turb - E_xline (E_xline = the k_y = k_z = 0 modes, Stage A's definition: one box-scale dBpar(x) mode there is undamped):
+  (1) the §9 "decayed" rule reads E_nz, not E_turb; (2) late-decay test at every check with t >= 500 over the last 300: |mean Q| <
+  1e-2 x its largest 300-mean so far AND mean E_nz < 1e-2 x its largest so far (windows ending at the checks from 500 on) AND max_y
+  dBx < 0.5 throughout -> "decayed" at once; with a streamer (dBx >= 0.5) the first two must also have held 300 earlier (fossil
+  hold). EARLY_STOP then ends in "rule=late". "decaying" is unchanged. assess.log prints both ratios at every check.
+- Outcome of a decayed run: `t_decay`, `decay_rule` (ratio | late), `decay_rules`, n = null (no level; never 0), no frac_near_n,
+  Q_over_QMHD / dbx_max of the dead end state, `transient` = the plateau it left {level, dbx_max, Q_over_QMHD, window,
+  decline_from, collapse_from} (constant - slow decline - collapse fit to ln Q from t = 500).
+- **Drift guard**: a drift test also fails if |change of the half means| > 50 % of the window mean (Q, max_y dBx), whatever z; not
+  applied where the mean is below 1e-4 (Q/Q_MHD) or 0.05 (dBx). Warning, no failure: all three MSER points at their cap.
+- `campaign.py recheck-decay RUN [RUN ...] [--apply]`: these decay rules on FINAL runs (dry run by default). A run they call decayed
+  gets that outcome; the old outcome and FINAL text go to `history` (action "recheck-decay"). Such a run is not reopened without --force.
+- `make` / `line-make`: `--cap C` (end of the automatic extensions; with C < 1e4 the first assessment is at C) and `--dry-run`.
+- A line may run up or down in kappa_beta (order of --kb-list). Each member starts from the donor's last validated state at the
+  moment it is made, so the donor should be FINAL at its full length (L04's members started from t ~ 1500 states: the donors ended
+  there then). make prints the state, its time and whether the donor is FINAL. `--bisect-depth 0`: no bisection after a decay.
+- Tests (CPU): `zpinch_tools/subcrit/subcrit_t7_ic.py WORK` (kick_nz, T1 -> T2 restart), `subcrit_t8_decay.py WORK` (the rest), in a
+  mirror HOME (below).
+
+The rest of this section: rules of 2026-12-14/15, still valid except for the names.
 Rules agreed with Will 2026-12-14, switch test revised 2026-12-15 ("stationarity-1" was never used by a run); code `runs/tools/stationarity.py` (repo `zpinch_tools/tools/`), shared with
 zp_analysis A8 (ANALYSIS.md §4a). New subcritical runs (`make --mode subcrit`, line members) and reopened runs carry
-point.json `subcrit` = {rules "stationarity-2 (2026-12-15)", t_init 1e4, ext 2000, cap 3e4 (or `reopen --cap`),
+point.json `subcrit` = {rules "stationarity-3 (2026-12-18)", t_init 1e4, ext 2000, cap 3e4 (or `--cap`), decay,
 t_stat_min, params (stationarity.RULES frozen at make / reopen; assess and A8 use these, not today's defaults)}; runs without `subcrit.rules` keep the §9 rules. prod4 unchanged.
-- After every segment: check-decay, unchanged (decayed / decaying -> EARLY_STOP -> FINAL with that outcome).
+- After every segment: check-decay (decayed / decaying -> EARLY_STOP -> FINAL with that outcome).
 - When the segments are done (chain_run.sh -> `assess --apply`): t_end < t_init -> EXTEND to t_init. Otherwise
   `stationarity.assess_subcrit`: window start t_w = max(t_stat_min, MSER points of Q/Q_MHD, max_y dBx, ln|c_1(B)|^2;
   zr.mser_truncation on 50-R/vA block means from t_stat_min); window [t_w, t_end]; tests: length >= 3000; length >= 20
